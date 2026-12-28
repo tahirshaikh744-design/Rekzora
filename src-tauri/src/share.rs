@@ -68,7 +68,11 @@ pub fn is_plausible_executable(p: &Path) -> bool {
     }
     #[cfg(target_os = "windows")]
     {
-        if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("exe")) != Some(true) {
+        if p.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("exe"))
+            != Some(true)
+        {
             return false;
         }
     }
@@ -78,14 +82,20 @@ pub fn is_plausible_executable(p: &Path) -> bool {
 /// Filter out non-launcher helper binaries (config tools, crash reporters, updaters, uninstallers).
 pub fn is_helper_exe_name(file_name: &str) -> bool {
     let lower = file_name.to_lowercase();
-    ["config", "crashpad", "service", "uninst", "update", "elevat", "setup", "helper"]
-        .iter()
-        .any(|bad| lower.contains(bad))
+    [
+        "config", "crashpad", "service", "uninst", "update", "elevat", "setup", "helper",
+    ]
+    .iter()
+    .any(|bad| lower.contains(bad))
 }
 
 pub fn classify_share_name(name: &str) -> Option<&'static str> {
     let n = name.to_lowercase();
-    if n.contains("quick share") || n.contains("quickshare") || n.contains("nearby share") || n.contains("nearby_share") {
+    if n.contains("quick share")
+        || n.contains("quickshare")
+        || n.contains("nearby share")
+        || n.contains("nearby_share")
+    {
         Some("quickshare")
     } else if n.contains("shareit") {
         Some("shareit")
@@ -151,7 +161,8 @@ fn resolve_lnk_target(lnk_path: &Path) -> Option<PathBuf> {
     unsafe {
         let hr_com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let res = (|| -> Option<PathBuf> {
-            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
             let persist: IPersistFile = link.cast().ok()?;
             persist.Load(PCWSTR(wide.as_ptr()), STGM_READ).ok()?;
             let mut buf = [0u16; 1024];
@@ -159,7 +170,9 @@ fn resolve_lnk_target(lnk_path: &Path) -> Option<PathBuf> {
             let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
             let s = String::from_utf16_lossy(&buf[..end]);
             let pb = PathBuf::from(s.trim());
-            if is_plausible_executable(&pb) && !is_helper_exe_name(&pb.file_name()?.to_string_lossy()) {
+            if is_plausible_executable(&pb)
+                && !is_helper_exe_name(&pb.file_name()?.to_string_lossy())
+            {
                 Some(pb)
             } else {
                 None
@@ -181,8 +194,17 @@ fn scan_start_menu_lnks(dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf
         let p = entry.path();
         if p.is_dir() && depth > 0 {
             scan_start_menu_lnks(&p, depth - 1, out);
-        } else if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("lnk")) == Some(true) {
-            let name = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        } else if p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("lnk"))
+            == Some(true)
+        {
+            let name = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
             if classify_share_name(&name).is_some() {
                 if let Some(target) = resolve_lnk_target(&p) {
                     out.push((name, target));
@@ -271,7 +293,13 @@ fn detect_windows() -> Vec<DiscoveredApp> {
         'outer: for exe_name in QUICK_SHARE_LAUNCHERS {
             for root in &roots {
                 if let Some(exe) = find_exact_exe(root, exe_name, 2) {
-                    push_app(&mut apps, &mut seen, "quickshare", "Quick Share".into(), exe);
+                    push_app(
+                        &mut apps,
+                        &mut seen,
+                        "quickshare",
+                        "Quick Share".into(),
+                        exe,
+                    );
                     break 'outer;
                 }
             }
@@ -280,24 +308,53 @@ fn detect_windows() -> Vec<DiscoveredApp> {
 
     // 3. Registry Uninstall entries
     let hives = [
-        (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
-        (HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
-        (HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+        (
+            HKEY_CURRENT_USER,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
     ];
 
     for (root, sub) in hives {
-        let Ok(key) = RegKey::predef(root).open_subkey(sub) else { continue };
+        let Ok(key) = RegKey::predef(root).open_subkey(sub) else {
+            continue;
+        };
         for subname in key.enum_keys().flatten() {
-            let Ok(item) = key.open_subkey(&subname) else { continue };
-            let Ok(display_name) = item.get_value::<String, _>("DisplayName") else { continue };
-            let Some(id) = classify_share_name(&display_name) else { continue };
+            let Ok(item) = key.open_subkey(&subname) else {
+                continue;
+            };
+            let Ok(display_name) = item.get_value::<String, _>("DisplayName") else {
+                continue;
+            };
+            let Some(id) = classify_share_name(&display_name) else {
+                continue;
+            };
             if seen.contains(id) {
                 continue;
             }
             if let Ok(icon_val) = item.get_value::<String, _>("DisplayIcon") {
-                let candidate = PathBuf::from(icon_val.split(',').next().unwrap_or("").trim().trim_matches('"'));
+                let candidate = PathBuf::from(
+                    icon_val
+                        .split(',')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .trim_matches('"'),
+                );
                 if is_plausible_executable(&candidate)
-                    && !is_helper_exe_name(&candidate.file_name().map(|n| n.to_string_lossy()).unwrap_or_default())
+                    && !is_helper_exe_name(
+                        &candidate
+                            .file_name()
+                            .map(|n| n.to_string_lossy())
+                            .unwrap_or_default(),
+                    )
                 {
                     push_app(&mut apps, &mut seen, id, display_name, candidate);
                     continue;
@@ -322,7 +379,13 @@ fn detect_windows() -> Vec<DiscoveredApp> {
         }
         for root in roots {
             if let Some(exe) = find_exe_matching(&root, "quickshare", 2) {
-                push_app(&mut apps, &mut seen, "quickshare", "Quick Share".into(), exe);
+                push_app(
+                    &mut apps,
+                    &mut seen,
+                    "quickshare",
+                    "Quick Share".into(),
+                    exe,
+                );
                 break;
             }
         }
@@ -340,8 +403,17 @@ fn find_exe_matching(dir: &Path, id: &str, depth: usize) -> Option<PathBuf> {
             if let Some(found) = find_exe_matching(&p, id, depth - 1) {
                 return Some(found);
             }
-        } else if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("exe")) == Some(true) {
-            let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+        } else if p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("exe"))
+            == Some(true)
+        {
+            let fname = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_lowercase();
             if is_helper_exe_name(&fname) {
                 continue;
             }
@@ -362,7 +434,11 @@ fn detect_macos() -> Vec<DiscoveredApp> {
     let candidates = [
         ("localsend", "LocalSend", "/Applications/LocalSend.app"),
         ("telegram", "Telegram", "/Applications/Telegram.app"),
-        ("sendanywhere", "Send Anywhere", "/Applications/Send Anywhere.app"),
+        (
+            "sendanywhere",
+            "Send Anywhere",
+            "/Applications/Send Anywhere.app",
+        ),
     ];
     let mut out = Vec::new();
     for (id, name, path) in candidates {

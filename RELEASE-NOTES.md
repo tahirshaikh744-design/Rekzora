@@ -11,7 +11,7 @@
 
 Rekzora v2.0.0 replaces the Electron + Node.js runtime (`v1.0.x`) with a **pure-Rust Tauri v2 backend (`src-tauri/`)** while preserving the vanilla HTML/CSS/JS frontend (`src/`) and existing Windows user data:
 
-- **Massive Size Reduction:** Standalone Windows executable (`rekzora.exe`) dropped from ~106–116 MB to **14.6 MB**.
+- **Massive Size Reduction:** Standalone Windows executable dropped from ~106–116 MB to **14.62 MB** (`Rekzora-Setup-2.0.0.exe` NSIS installer is **3.55 MB**).
 - **Zero Node.js Runtime Dependency:** All screen capture, audio capture, video/audio encoding, container muxing, file management, and platform integrations execute natively in Rust.
 - **Cross-Platform Support:** Added Linux (`x86_64-unknown-linux-gnu`) and Apple Silicon/Intel macOS (`aarch64-apple-darwin`, `x86_64-apple-darwin`) CI targets alongside Windows via `.github/workflows/release.yml`.
 - **Role-Scoped Compatibility Bridge:** `src/tauri-bridge.js` + per-window Tauri capabilities (`capabilities/{main,floating,region}.json`) + runtime `WindowRole` guards (`guard.rs`) preserve `window.rekzora` without exposing raw file paths or arbitrary commands to frontend scripts.
@@ -39,8 +39,10 @@ Rekzora v2.0.0 replaces the Electron + Node.js runtime (`v1.0.x`) with a **pure-
 
 ### Verification Summary
 
-- `cargo test --manifest-path src-tauri\Cargo.toml`: **16 passed · 0 failed · 0 skipped** (guard ACLs, share filtering, settings schema validation, atomic `.bak` store, `WebmMuxer` + `webm_check`, recording state machine, crash manifests, live VP8 + Opus encode/mux/decode roundtrip, `200`/`206` video range protocol, Windows `localhost` URI parser, high-DPI float clamping).
-- `cargo build --release --manifest-path src-tauri\Cargo.toml`: **0 warnings**, `src-tauri/target/release/rekzora.exe` verified (`14.6 MB`).
+- `cargo test --manifest-path src-tauri\Cargo.toml`: **25 passed · 0 failed · 0 skipped** (`1.02s`) — covering guard ACLs, share filtering, settings schema validation (`..` rejection), atomic `.bak` store, canonical symlink containment & byte-for-byte copy verification, `WebmMuxer` (`Duration` patch + 8-byte VINT) + `webm_check`, recording state machine, crash manifest validation, strict source ID / FPS / crop bounds, linear 44.1→48 kHz mono/stereo resampling, live VP8 + Opus encode/mux/decode roundtrip, `200`/`206`/`416` video range protocol, Windows `localhost` URI parser, HTTPS/region validation, and high-DPI float clamping.
+- `scripts\build.ps1 -StopRunning`: **0 warnings**, produced:
+  - `dist\Rekzora-Portable-2.0.0.exe` (`14.62 MB`, SHA-256: `4c8dbd129b8ddb06e4e7f88b945a415c962127602155e2b113b4d2f086390525`)
+  - `dist\Rekzora-Setup-2.0.0.exe` (`3.55 MB`, SHA-256: `36f5cfe5cdeac2984f252b6b3e4a2e29bf702633c41f04754dd1eb7509e549f9`)
 - Cross-platform Linux & macOS targets compile and run tests via `.github/workflows/release.yml` on GitHub Actions runners (locally verified on Windows host).
 
 ---

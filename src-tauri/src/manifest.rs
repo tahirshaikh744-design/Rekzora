@@ -68,6 +68,9 @@ fn sanitize_manifest(raw: &Value, expected_id: &str) -> Option<Manifest> {
     }
     let temp_file_name = obj.get("tempFileName")?.as_str()?;
     if temp_file_name.is_empty()
+        || temp_file_name.starts_with('.')
+        || temp_file_name.contains("..")
+        || !temp_file_name.ends_with(".webm")
         || !temp_file_name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
@@ -135,15 +138,13 @@ impl ManifestStore {
         let mut rand_bytes = [0u8; 6];
         rand::rng().fill_bytes(&mut rand_bytes);
         let suffix: String = rand_bytes.iter().map(|b| format!("{b:02x}")).collect();
-        let tmp = self.dir.join(format!(".{}.{suffix}.tmp", manifest.session_id));
-        let body = serde_json::to_string(manifest)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        let tmp = self
+            .dir
+            .join(format!(".{}.{suffix}.tmp", manifest.session_id));
+        let body = serde_json::to_string(manifest).map_err(std::io::Error::other)?;
 
         {
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)?;
+            let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
             f.write_all(body.as_bytes())?;
             f.sync_all()?;
         }
@@ -219,5 +220,34 @@ mod tests {
 
         store.remove(&id);
         assert!(store.load(&id).is_none());
+    }
+
+    #[test]
+    fn rejects_traversal_and_non_webm_temp_names() {
+        let id = "0123456789abcdef0123456789abcdef";
+        for bad in [
+            "..",
+            "../escape.webm",
+            ".hidden.webm",
+            "rec..1.webm",
+            "notes.txt",
+            "",
+        ] {
+            let raw = serde_json::json!({
+                "v": SCHEMA_VERSION,
+                "sessionId": id,
+                "tempFileName": bad
+            });
+            assert!(
+                sanitize_manifest(&raw, id).is_none(),
+                "should reject {bad:?}"
+            );
+        }
+        let ok = serde_json::json!({
+            "v": SCHEMA_VERSION,
+            "sessionId": id,
+            "tempFileName": format!("rec-{id}.webm")
+        });
+        assert!(sanitize_manifest(&ok, id).is_some());
     }
 }

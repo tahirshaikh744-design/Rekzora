@@ -15,8 +15,8 @@ use crate::capture::{ActiveCapture, CaptureConfig};
 use crate::guard::{require_role, WindowRole};
 use crate::json_store::JsonStore;
 use crate::library::{
-    date_stamp, finalize_move, is_inside_dir, provision_save_dir, read_head, sanitize_name,
-    unique_path, LibraryItem, LibraryManager, RecoveryEntry,
+    date_stamp, finalize_move, is_inside_dir, is_inside_dir_canonical, provision_save_dir,
+    read_head, sanitize_name, unique_path, LibraryItem, LibraryManager, RecoveryEntry,
 };
 use crate::manifest::{is_valid_session_id, Manifest, ManifestStore};
 use crate::recording_session::{RecState, RecordingRegistry};
@@ -61,8 +61,79 @@ pub struct AppState {
     pub pending_source_id: Mutex<Option<String>>,
     pub region_ctx: Mutex<Option<Value>>,
     pub share_cache: Mutex<(Option<Instant>, Vec<DiscoveredApp>)>,
+    pub rec_starting: AtomicBool,
     pub rec_active: AtomicBool,
     pub quitting: AtomicBool,
+}
+
+struct StartGuard<'a>(&'a AtomicBool);
+impl Drop for StartGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn resolve_owned_recording(
+    lib: &LibraryManager,
+    save_dir: &std::path::Path,
+    id: &str,
+) -> Result<PathBuf, String> {
+    let path = lib.resolve_id(id).ok_or("Unknown recording")?;
+    if !is_inside_dir_canonical(&path, save_dir) {
+        return Err("Invalid recording".into());
+    }
+    Ok(path)
+}
+
+fn is_valid_source_id(id: &str) -> bool {
+    if id.len() > 64 {
+        return false;
+    }
+    if let Some(n) = id.strip_prefix("screen:") {
+        return !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    }
+    if let Some(n) = id.strip_prefix("window:") {
+        return !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    }
+    false
+}
+
+fn is_safe_https_url(url: &str) -> bool {
+    if url.len() > 2048 || url.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return false;
+    }
+    let Some(rest) = url.get(8..) else {
+        return false;
+    };
+    if !url[..8].eq_ignore_ascii_case("https://") {
+        return false;
+    }
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !host.is_empty() && host.contains('.') && !host.contains('@')
+}
+
+fn sanitize_region_rect(rect: &Value) -> Option<Value> {
+    let obj = rect.as_object()?;
+    let x = obj.get("x")?.as_f64()?;
+    let y = obj.get("y")?.as_f64()?;
+    let w = obj.get("w")?.as_f64()?;
+    let h = obj.get("h")?.as_f64()?;
+    if !(x.is_finite()
+        && y.is_finite()
+        && w.is_finite()
+        && h.is_finite()
+        && x >= 0.0
+        && y >= 0.0
+        && x <= 16384.0
+        && y <= 16384.0
+        && w >= 20.0
+        && h >= 20.0
+        && w <= 16384.0
+        && h <= 16384.0)
+    {
+        return None;
+    }
+    Some(json!({ "x": x, "y": y, "w": w, "h": h }))
 }
 
 impl AppState {
@@ -121,6 +192,7 @@ impl AppState {
             pending_source_id: Mutex::new(None),
             region_ctx: Mutex::new(None),
             share_cache: Mutex::new((None, Vec::new())),
+            rec_starting: AtomicBool::new(false),
             rec_active: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
         }
@@ -200,13 +272,13 @@ fn register_hotkeys(app: &AppHandle, state: &AppState) {
             continue;
         }
         let action_owned = action_name.to_string();
-        let res = app
-            .global_shortcut()
-            .on_shortcut(key_str.as_str(), move |app_h, _shortcut, ev| {
-                if ev.state == ShortcutState::Pressed {
-                    emit_to_main(app_h, "recorder:action", json!({ "action": action_owned }));
-                }
-            });
+        let res =
+            app.global_shortcut()
+                .on_shortcut(key_str.as_str(), move |app_h, _shortcut, ev| {
+                    if ev.state == ShortcutState::Pressed {
+                        emit_to_main(app_h, "recorder:action", json!({ "action": action_owned }));
+                    }
+                });
         status.push(json!({ "key": key_str, "ok": res.is_ok() }));
     }
     if status.iter().any(|s| s["ok"] == false) {
@@ -259,14 +331,37 @@ fn settings_set(
         }
         let hotkey_changed =
             check.data.contains_key("hotkeyToggle") || check.data.contains_key("hotkeyPause");
+        if hotkey_changed {
+            let s = state.settings.lock().unwrap();
+            let next_toggle = check
+                .data
+                .get("hotkeyToggle")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&s.hotkey_toggle);
+            let next_pause = check
+                .data
+                .get("hotkeyPause")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&s.hotkey_pause);
+            if next_toggle == next_pause {
+                check.data.remove("hotkeyToggle");
+                check.data.remove("hotkeyPause");
+                err_msg =
+                    Some("Start/stop and pause/resume shortcuts must be different keys.".into());
+            }
+        }
+        let apply_hotkeys =
+            check.data.contains_key("hotkeyToggle") || check.data.contains_key("hotkeyPause");
         if !check.data.is_empty() {
             let mut s = state.settings.lock().unwrap();
             apply_patch(&mut s, &check.data);
             let mut store = state.settings_store.lock().unwrap();
             store.data = serde_json::to_value(&*s).unwrap();
-            store.save();
+            if !store.save() && err_msg.is_none() {
+                err_msg = Some("Could not save settings to disk.".into());
+            }
         }
-        if hotkey_changed {
+        if apply_hotkeys {
             register_hotkeys(&app, &state);
         }
     }
@@ -297,6 +392,9 @@ fn capture_select_source(
     source_id: String,
 ) -> Result<bool, String> {
     require_role(window.label(), &[WindowRole::Main])?;
+    if !is_valid_source_id(&source_id) {
+        return Err("Invalid capture source identifier".into());
+    }
     *state.pending_source_id.lock().unwrap() = Some(source_id);
     Ok(true)
 }
@@ -319,6 +417,16 @@ async fn rec_start_native(
     config: CaptureConfig,
 ) -> Result<Value, String> {
     require_role(window.label(), &[WindowRole::Main])?;
+    // Prevent concurrent start races across `.await` without holding a Mutex.
+    if state
+        .rec_starting
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("Recorder is busy".into());
+    }
+    let _start_guard = StartGuard(&state.rec_starting);
+
     {
         let active = state.active_capture.lock().unwrap();
         if active.is_some() {
@@ -338,9 +446,15 @@ async fn rec_start_native(
         .and_then(|n| n.to_str())
         .unwrap_or("rec.webm")
         .to_string();
-    let _ = state
+    if let Err(e) = state
         .manifests
-        .save_now(&Manifest::new(sess.recording_id.clone(), temp_name));
+        .save_now(&Manifest::new(sess.recording_id.clone(), temp_name))
+    {
+        let mut reg = state.registry.lock().unwrap();
+        let _ = reg.transit(&sess.recording_id, RecState::Failed);
+        reg.forget(&sess.recording_id);
+        return Err(format!("Could not initialize recovery manifest: {e}"));
+    }
 
     let app_for_tick = app.clone();
     let rec_id_for_cap = sess.recording_id.clone();
@@ -388,7 +502,10 @@ async fn rec_start_native(
 }
 
 #[tauri::command]
-async fn rec_pause_native(window: WebviewWindow, state: State<'_, AppState>) -> Result<bool, String> {
+async fn rec_pause_native(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
     require_role(window.label(), &[WindowRole::Main])?;
     if let Some(cap) = state.active_capture.lock().unwrap().as_ref() {
         cap.paused.store(true, Ordering::Relaxed);
@@ -398,7 +515,10 @@ async fn rec_pause_native(window: WebviewWindow, state: State<'_, AppState>) -> 
 }
 
 #[tauri::command]
-async fn rec_resume_native(window: WebviewWindow, state: State<'_, AppState>) -> Result<bool, String> {
+async fn rec_resume_native(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
     require_role(window.label(), &[WindowRole::Main])?;
     if let Some(cap) = state.active_capture.lock().unwrap().as_ref() {
         cap.paused.store(false, Ordering::Relaxed);
@@ -424,7 +544,13 @@ async fn rec_stop_native(
 
     cap.stop_flag.store(true, Ordering::Relaxed);
     let recording_id = cap.recording_id.clone();
+    let temp_path = cap.temp_path.clone();
     let cfg = cap.config.clone();
+
+    {
+        let mut reg = state.registry.lock().unwrap();
+        let _ = reg.transit(&recording_id, RecState::Stopping);
+    }
 
     let join_res = if let Some(jh) = cap.join_handle.take() {
         tokio::task::spawn_blocking(move || jh.join())
@@ -438,8 +564,6 @@ async fn rec_stop_native(
     state.rec_active.store(false, Ordering::Relaxed);
     rebuild_tray_menu(&app, false);
 
-    let temp_path = state.tmp_dir.join(format!("rec-{recording_id}.webm"));
-
     if discard {
         if is_inside_dir(&temp_path, &state.tmp_dir) {
             let _ = fs::remove_file(&temp_path);
@@ -448,14 +572,18 @@ async fn rec_stop_native(
         let mut reg = state.registry.lock().unwrap();
         let _ = reg.transit(&recording_id, RecState::Discarded);
         reg.forget(&recording_id);
-        return Ok(json!({ "discarded": true, "durationMs": cap.elapsed_ms.load(Ordering::Relaxed) }));
+        return Ok(
+            json!({ "discarded": true, "durationMs": cap.elapsed_ms.load(Ordering::Relaxed) }),
+        );
     }
 
     let summary = match join_res {
         Ok(s) => s,
         Err(reason) => {
             state.manifests.remove(&recording_id);
-            let _ = fs::remove_file(&temp_path);
+            if is_inside_dir(&temp_path, &state.tmp_dir) {
+                let _ = fs::remove_file(&temp_path);
+            }
             let mut reg = state.registry.lock().unwrap();
             let _ = reg.transit(&recording_id, RecState::Failed);
             reg.forget(&recording_id);
@@ -467,7 +595,12 @@ async fn rec_stop_native(
         }
     };
 
-    // Validate WebM container before committing to library
+    {
+        let mut reg = state.registry.lock().unwrap();
+        let _ = reg.transit(&recording_id, RecState::Finalizing);
+    }
+
+    // Validate WebM container strictly before committing to library
     let st = fs::metadata(&temp_path).ok();
     let mut status = RecState::Completed;
     let mut partial_reason: Option<String> = None;
@@ -475,23 +608,34 @@ async fn rec_stop_native(
     if st.as_ref().map(|m| m.len()).unwrap_or(0) == 0 {
         status = RecState::Failed;
         partial_reason = Some("the recording is empty (nothing was written)".into());
-    } else if let Ok(head) = read_head(&temp_path, 4 * 1024 * 1024) {
-        let chk = check_webm(&head);
-        if !chk.has_cluster {
-            status = RecState::Failed;
-            partial_reason = Some("the container is broken (no playable media found)".into());
-        } else if summary.write_errors > 0 {
-            status = RecState::Partial;
-            partial_reason = Some(format!(
-                "{} chunk write failure(s) — the video may be truncated",
-                summary.write_errors
-            ));
+    } else {
+        match read_head(&temp_path, 4 * 1024 * 1024) {
+            Ok(head) => {
+                let chk = check_webm(&head);
+                if !chk.valid || !chk.has_cluster {
+                    status = RecState::Failed;
+                    partial_reason =
+                        Some("the container is broken (no playable media found)".into());
+                } else if summary.write_errors > 0 {
+                    status = RecState::Partial;
+                    partial_reason = Some(format!(
+                        "{} write/encode failure(s) — the video may be truncated",
+                        summary.write_errors
+                    ));
+                }
+            }
+            Err(_) => {
+                status = RecState::Failed;
+                partial_reason = Some("could not read the recording file for validation".into());
+            }
         }
     }
 
     if status == RecState::Failed {
         state.manifests.remove(&recording_id);
-        let _ = fs::remove_file(&temp_path);
+        if is_inside_dir(&temp_path, &state.tmp_dir) {
+            let _ = fs::remove_file(&temp_path);
+        }
         let mut reg = state.registry.lock().unwrap();
         let _ = reg.transit(&recording_id, RecState::Failed);
         reg.forget(&recording_id);
@@ -540,7 +684,7 @@ async fn rec_stop_native(
                 "resolution": cfg.resolution,
                 "mic": summary.mic,
                 "systemAudio": summary.system_audio,
-                "webcam": cfg.webcam,
+                "webcam": false,
                 "partial": status == RecState::Partial,
                 "partialReason": partial_reason,
                 "recovered": false
@@ -552,13 +696,15 @@ async fn rec_stop_native(
     state.manifests.remove(&recording_id);
     {
         let mut reg = state.registry.lock().unwrap();
-        let _ = reg.transit(&recording_id, RecState::Stopping);
-        let _ = reg.transit(&recording_id, RecState::Finalizing);
         let _ = reg.transit(&recording_id, status);
         reg.forget(&recording_id);
     }
 
-    emit_to_main(&app, "recordings:changed", json!({ "t": LibraryManager::now_ms() }));
+    emit_to_main(
+        &app,
+        "recordings:changed",
+        json!({ "t": LibraryManager::now_ms() }),
+    );
 
     Ok(json!({
         "status": if status == RecState::Partial { "partial" } else { "completed" },
@@ -572,7 +718,12 @@ async fn rec_stop_native(
 }
 
 #[tauri::command]
-async fn rec_state(window: WebviewWindow, app: AppHandle, state: State<'_, AppState>, payload: Value) -> Result<(), String> {
+async fn rec_state(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    payload: Value,
+) -> Result<(), String> {
     require_role(window.label(), &[WindowRole::Main])?;
     let active = matches!(
         payload.get("state").and_then(|v| v.as_str()),
@@ -589,7 +740,10 @@ async fn rec_state(window: WebviewWindow, app: AppHandle, state: State<'_, AppSt
 /* ---- Library Commands ---- */
 
 #[tauri::command]
-fn recordings_list(window: WebviewWindow, state: State<'_, AppState>) -> Result<Vec<LibraryItem>, String> {
+fn recordings_list(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<Vec<LibraryItem>, String> {
     require_role(window.label(), &[WindowRole::Main])?;
     let save_dir = state.current_save_dir();
     let mut lib = state.library.lock().unwrap();
@@ -606,15 +760,16 @@ fn recording_delete(
     require_role(window.label(), &[WindowRole::Main])?;
     let save_dir = state.current_save_dir();
     let mut lib = state.library.lock().unwrap();
-    let path = lib.resolve_id(&id).ok_or("Unknown recording")?;
-    if !is_inside_dir(&path, &save_dir) || path.parent() != Some(save_dir.as_path()) {
-        return Err("Invalid recording".into());
-    }
+    let path = resolve_owned_recording(&lib, &save_dir, &id)?;
     let _ = fs::remove_file(&path);
     lib.remove_meta(&path);
     lib.revoke_path(&path);
     drop(lib);
-    emit_to_main(&app, "recordings:changed", json!({ "t": LibraryManager::now_ms() }));
+    emit_to_main(
+        &app,
+        "recordings:changed",
+        json!({ "t": LibraryManager::now_ms() }),
+    );
     Ok(true)
 }
 
@@ -629,10 +784,7 @@ fn recording_rename(
     require_role(window.label(), &[WindowRole::Main])?;
     let save_dir = state.current_save_dir();
     let mut lib = state.library.lock().unwrap();
-    let old_path = lib.resolve_id(&id).ok_or("Unknown recording")?;
-    if !is_inside_dir(&old_path, &save_dir) || old_path.parent() != Some(save_dir.as_path()) {
-        return Err("Invalid recording".into());
-    }
+    let old_path = resolve_owned_recording(&lib, &save_dir, &id)?;
     let base = sanitize_name(&new_name);
     let target = unique_path(&save_dir, &base, ".webm");
     if target != old_path {
@@ -640,7 +792,9 @@ fn recording_rename(
     }
     let st = fs::metadata(&target).map_err(|e| e.to_string())?;
     let mut meta = lib.get_meta(&old_path).unwrap_or_else(|| json!({}));
-    let keep_id = lib.revoke_path(&old_path).unwrap_or_else(|| lib.grant_id(&target));
+    let keep_id = lib
+        .revoke_path(&old_path)
+        .unwrap_or_else(|| lib.grant_id(&target));
     lib.remove_meta(&old_path);
     lib.id_to_path.insert(keep_id.clone(), target.clone());
     lib.path_to_id.insert(target.clone(), keep_id.clone());
@@ -671,28 +825,38 @@ fn recording_rename(
     }
     lib.set_meta(&target, meta);
     drop(lib);
-    emit_to_main(&app, "recordings:changed", json!({ "t": LibraryManager::now_ms() }));
+    emit_to_main(
+        &app,
+        "recordings:changed",
+        json!({ "t": LibraryManager::now_ms() }),
+    );
     Ok(keep_id)
 }
 
 #[tauri::command]
-fn recording_open(window: WebviewWindow, state: State<'_, AppState>, id: String) -> Result<bool, String> {
+fn recording_open(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<bool, String> {
     require_role(window.label(), &[WindowRole::Main])?;
+    let save_dir = state.current_save_dir();
     let lib = state.library.lock().unwrap();
-    let path = lib.resolve_id(&id).ok_or("Unknown recording")?;
+    let path = resolve_owned_recording(&lib, &save_dir, &id)?;
     platform::reveal_in_folder(&path)?;
     Ok(true)
 }
 
 #[tauri::command]
-fn recording_path(window: WebviewWindow, state: State<'_, AppState>, id: String) -> Result<String, String> {
+fn recording_path(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<String, String> {
     require_role(window.label(), &[WindowRole::Main])?;
     let save_dir = state.current_save_dir();
     let lib = state.library.lock().unwrap();
-    let path = lib.resolve_id(&id).ok_or("Unknown recording")?;
-    if path.parent() != Some(save_dir.as_path()) {
-        return Err("Unknown recording".into());
-    }
+    let path = resolve_owned_recording(&lib, &save_dir, &id)?;
     Ok(path.to_string_lossy().to_string())
 }
 
@@ -719,7 +883,9 @@ async fn recordings_folder_pick(
     };
     let dir = fp.into_path().map_err(|e| e.to_string())?;
     if provision_save_dir(&dir).is_err() {
-        return Ok(json!({ "error": "That folder is not writable — the recordings folder was not changed." }));
+        return Ok(
+            json!({ "error": "That folder is not writable — the recordings folder was not changed." }),
+        );
     }
     let dir_str = dir.to_string_lossy().to_string();
     *state.save_dir.lock().unwrap() = dir;
@@ -747,7 +913,10 @@ fn recordings_folder_open(
 /* ---- Crash Recovery Commands ---- */
 
 #[tauri::command]
-fn recovery_list(window: WebviewWindow, state: State<'_, AppState>) -> Result<Vec<RecoveryEntry>, String> {
+fn recovery_list(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<Vec<RecoveryEntry>, String> {
     require_role(window.label(), &[WindowRole::Main])?;
     let lib = state.library.lock().unwrap();
     Ok(lib.scan_recoverables(&state.tmp_dir, &state.manifests))
@@ -817,7 +986,11 @@ fn recovery_recover(
         id
     };
     state.manifests.remove(&session_id);
-    emit_to_main(&app, "recordings:changed", json!({ "t": LibraryManager::now_ms() }));
+    emit_to_main(
+        &app,
+        "recordings:changed",
+        json!({ "t": LibraryManager::now_ms() }),
+    );
     Ok(json!({ "ok": true, "id": gid, "fileName": file_name, "size": size }))
 }
 
@@ -838,7 +1011,12 @@ fn recovery_delete(
         }
     }
     state.manifests.remove(&session_id);
-    state.library.lock().unwrap().dismissed_recovery.remove(&session_id);
+    state
+        .library
+        .lock()
+        .unwrap()
+        .dismissed_recovery
+        .remove(&session_id);
     Ok(true)
 }
 
@@ -852,7 +1030,12 @@ fn recovery_dismiss(
     if !is_valid_session_id(&session_id) {
         return Err("bad recovery id".into());
     }
-    state.library.lock().unwrap().dismissed_recovery.insert(session_id);
+    state
+        .library
+        .lock()
+        .unwrap()
+        .dismissed_recovery
+        .insert(session_id);
     Ok(true)
 }
 
@@ -875,7 +1058,11 @@ fn compute_float_logical_pos(
     win_w: f64,
     win_h: f64,
 ) -> (f64, f64) {
-    let sf = if scale_factor > 0.0 { scale_factor } else { 1.0 };
+    let sf = if scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
     let lx = work_x as f64 / sf;
     let ly = work_y as f64 / sf;
     let lw = (work_w as f64 / sf).max(win_w);
@@ -944,20 +1131,24 @@ async fn float_show(
         return Ok(true);
     }
 
-    let float_win = WebviewWindowBuilder::new(&app, "floating", WebviewUrl::App("floating/index.html".into()))
-        .title("Rekzora Controls")
-        .position(px, py)
-        .inner_size(FLOAT_W, FLOAT_H)
-        .decorations(false)
-        .transparent(true)
-        .resizable(false)
-        .shadow(false)
-        .skip_taskbar(true)
-        .always_on_top(true)
-        .focused(false)
-        .visible(true)
-        .build()
-        .map_err(|e| e.to_string())?;
+    let float_win = WebviewWindowBuilder::new(
+        &app,
+        "floating",
+        WebviewUrl::App("floating/index.html".into()),
+    )
+    .title("Rekzora Controls")
+    .position(px, py)
+    .inner_size(FLOAT_W, FLOAT_H)
+    .decorations(false)
+    .transparent(true)
+    .resizable(false)
+    .shadow(false)
+    .skip_taskbar(true)
+    .always_on_top(true)
+    .focused(false)
+    .visible(true)
+    .build()
+    .map_err(|e| e.to_string())?;
 
     let _ = float_win.set_position(LogicalPosition::new(px, py));
     let _ = float_win.set_always_on_top(true);
@@ -978,7 +1169,10 @@ async fn float_hide(window: WebviewWindow, app: AppHandle) -> Result<bool, Strin
 #[tauri::command]
 fn float_action(window: WebviewWindow, app: AppHandle, action: String) -> Result<(), String> {
     require_role(window.label(), &[WindowRole::Floating])?;
-    if action.len() < 2 || action.len() > 24 || !action.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') {
+    if action.len() < 2
+        || action.len() > 24
+        || !action.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+    {
         return Ok(());
     }
     emit_to_main(
@@ -1006,7 +1200,15 @@ async fn region_begin(
 ) -> Result<bool, String> {
     require_role(window.label(), &[WindowRole::Main])?;
     let b = &payload.bounds;
-    if !(b.width >= 8.0 && b.height >= 8.0 && b.width <= 16384.0 && b.height <= 16384.0) {
+    if !(b.x.is_finite()
+        && b.y.is_finite()
+        && b.width.is_finite()
+        && b.height.is_finite()
+        && b.width >= 8.0
+        && b.height >= 8.0
+        && b.width <= 16384.0
+        && b.height <= 16384.0)
+    {
         return Err("region bounds out of range".into());
     }
     *state.region_ctx.lock().unwrap() = Some(json!({
@@ -1045,16 +1247,22 @@ async fn region_begin(
 #[tauri::command]
 fn region_get_bounds(window: WebviewWindow, state: State<'_, AppState>) -> Result<Value, String> {
     require_role(window.label(), &[WindowRole::Main])?;
-    Ok(state.region_ctx.lock().unwrap().clone().unwrap_or(Value::Null))
+    Ok(state
+        .region_ctx
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or(Value::Null))
 }
 
 #[tauri::command]
 fn region_done(window: WebviewWindow, app: AppHandle, rect: Value) -> Result<(), String> {
     require_role(window.label(), &[WindowRole::Region])?;
+    let clean = sanitize_region_rect(&rect).unwrap_or(Value::Null);
     if let Some(rw) = app.get_webview_window("region") {
         let _ = rw.close();
     }
-    emit_to_main(&app, "region:result", json!({ "rect": rect }));
+    emit_to_main(&app, "region:result", json!({ "rect": clean }));
     Ok(())
 }
 
@@ -1071,7 +1279,11 @@ fn region_cancel(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
 /* ---- Window, App, Clipboard, Drag, Share ---- */
 
 #[tauri::command]
-async fn app_window(window: WebviewWindow, state: State<'_, AppState>, cmd: String) -> Result<(), String> {
+async fn app_window(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    cmd: String,
+) -> Result<(), String> {
     require_role(window.label(), &[WindowRole::Main])?;
     match cmd.as_str() {
         "minimize" => {
@@ -1103,8 +1315,17 @@ async fn app_window(window: WebviewWindow, state: State<'_, AppState>, cmd: Stri
 }
 
 #[tauri::command]
-fn app_quit(window: WebviewWindow, app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+fn app_quit(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     require_role(window.label(), &[WindowRole::Main])?;
+    if state.rec_active.load(Ordering::Relaxed) {
+        emit_to_main(&app, "recorder:action", json!({ "action": "stop" }));
+        show_main_window(&app);
+        return Err("Stop the active recording before quitting".into());
+    }
     state.quitting.store(true, Ordering::Relaxed);
     app.exit(0);
     Ok(())
@@ -1123,7 +1344,11 @@ fn app_version(window: WebviewWindow) -> Result<Value, String> {
 }
 
 #[tauri::command]
-fn app_clipboard_write(window: WebviewWindow, app: AppHandle, text: String) -> Result<bool, String> {
+fn app_clipboard_write(
+    window: WebviewWindow,
+    app: AppHandle,
+    text: String,
+) -> Result<bool, String> {
     require_role(window.label(), &[WindowRole::Main])?;
     let clamped: String = text.chars().take(8192).collect();
     app.clipboard()
@@ -1135,7 +1360,7 @@ fn app_clipboard_write(window: WebviewWindow, app: AppHandle, text: String) -> R
 #[tauri::command]
 fn app_open_external(window: WebviewWindow, app: AppHandle, url: String) -> Result<(), String> {
     require_role(window.label(), &[WindowRole::Main])?;
-    if url.len() <= 2048 && url.to_ascii_lowercase().starts_with("https://") {
+    if is_safe_https_url(&url) {
         let _ = app.opener().open_url(url, None::<&str>);
     }
     Ok(())
@@ -1147,7 +1372,12 @@ fn app_log(window: WebviewWindow, args: Vec<String>) -> Result<(), String> {
         window.label(),
         &[WindowRole::Main, WindowRole::Floating, WindowRole::Region],
     )?;
-    let joined = args.into_iter().take(10).collect::<Vec<_>>().join(" ");
+    let joined = args
+        .into_iter()
+        .take(10)
+        .map(|s| s.replace(['\r', '\n'], " "))
+        .collect::<Vec<_>>()
+        .join(" ");
     println!("[renderer:{}] {}", window.label(), joined);
     Ok(())
 }
@@ -1163,11 +1393,7 @@ async fn app_drag_start(
     let save_dir = state.current_save_dir();
     let file_path = {
         let lib = state.library.lock().unwrap();
-        let p = lib.resolve_id(&recording_id).ok_or("Unknown recording")?;
-        if !is_inside_dir(&p, &save_dir) || p.parent() != Some(save_dir.as_path()) {
-            return Err("Invalid recording".into());
-        }
-        p
+        resolve_owned_recording(&lib, &save_dir, &recording_id)?
     };
 
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1199,8 +1425,7 @@ async fn app_drag_start(
     })
     .map_err(|e| e.to_string())?;
 
-    rx.recv()
-        .map_err(|_| "Drag aborted".to_string())??;
+    rx.recv().map_err(|_| "Drag aborted".to_string())??;
     Ok(true)
 }
 
@@ -1247,13 +1472,8 @@ fn share_launch(
     let save_dir = state.current_save_dir();
     let file_path = {
         let lib = state.library.lock().unwrap();
-        let p = lib
-            .resolve_id(&payload.recording_id)
-            .ok_or("recording is not in the library")?;
-        if !is_inside_dir(&p, &save_dir) || p.parent() != Some(save_dir.as_path()) {
-            return Err("recording is not in the library".into());
-        }
-        p
+        resolve_owned_recording(&lib, &save_dir, &payload.recording_id)
+            .map_err(|_| "recording is not in the library".to_string())?
     };
     let app = {
         let cache = state.share_cache.lock().unwrap();
@@ -1277,10 +1497,7 @@ fn share_openwith(
     require_role(window.label(), &[WindowRole::Main])?;
     let save_dir = state.current_save_dir();
     let lib = state.library.lock().unwrap();
-    let file_path = lib.resolve_id(&recording_id).ok_or("Unknown recording")?;
-    if file_path.parent() != Some(save_dir.as_path()) {
-        return Err("Invalid recording".into());
-    }
+    let file_path = resolve_owned_recording(&lib, &save_dir, &recording_id)?;
     platform::open_with_dialog(&file_path)?;
     Ok(true)
 }
@@ -1294,6 +1511,7 @@ fn build_video_http_response(
     range_header: Option<&str>,
 ) -> Response<Vec<u8>> {
     const MAX_RANGE_CHUNK: u64 = 4 * 1024 * 1024;
+    const MAX_FULL_GET_BYTES: u64 = 256 * 1024 * 1024;
 
     if *method == Method::OPTIONS {
         return Response::builder()
@@ -1307,39 +1525,57 @@ fn build_video_http_response(
 
     if let Some(range_val) = range_header {
         if let Some(spec) = range_val.strip_prefix("bytes=") {
-            let mut parts = spec.splitn(2, '-');
-            let s_str = parts.next().unwrap_or("");
-            let e_str = parts.next().unwrap_or("");
-            let start = if s_str.is_empty() {
-                let suffix = e_str.parse::<u64>().unwrap_or(0);
-                file_size.saturating_sub(suffix)
-            } else {
-                s_str.parse::<u64>().unwrap_or(0)
-            };
-            let req_end = if e_str.is_empty() {
-                (start + MAX_RANGE_CHUNK - 1).min(file_size.saturating_sub(1))
-            } else {
-                e_str
-                    .parse::<u64>()
-                    .unwrap_or(file_size.saturating_sub(1))
-                    .min(file_size.saturating_sub(1))
-                    .min(start + MAX_RANGE_CHUNK - 1)
-            };
-
-            if file_size == 0 || start > req_end || start >= file_size {
-                return Response::builder()
+            let bad_range = || {
+                Response::builder()
                     .status(StatusCode::RANGE_NOT_SATISFIABLE)
                     .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                     .header(header::CONTENT_RANGE, format!("bytes */{file_size}"))
                     .body(Vec::new())
-                    .unwrap();
+                    .unwrap()
+            };
+            let spec = spec.trim();
+            let mut parts = spec.splitn(2, '-');
+            let s_str = parts.next().unwrap_or("").trim();
+            let Some(e_str) = parts.next().map(str::trim) else {
+                return bad_range();
+            };
+            if s_str.is_empty() && e_str.is_empty() {
+                return bad_range();
+            }
+            let start = if s_str.is_empty() {
+                let Ok(suffix) = e_str.parse::<u64>() else {
+                    return bad_range();
+                };
+                if suffix == 0 {
+                    return bad_range();
+                }
+                file_size.saturating_sub(suffix)
+            } else {
+                let Ok(s) = s_str.parse::<u64>() else {
+                    return bad_range();
+                };
+                s
+            };
+            let req_end = if s_str.is_empty() || e_str.is_empty() {
+                (start.saturating_add(MAX_RANGE_CHUNK - 1)).min(file_size.saturating_sub(1))
+            } else {
+                let Ok(e) = e_str.parse::<u64>() else {
+                    return bad_range();
+                };
+                e.min(file_size.saturating_sub(1))
+                    .min(start.saturating_add(MAX_RANGE_CHUNK - 1))
+            };
+
+            if file_size == 0 || start > req_end || start >= file_size {
+                return bad_range();
             }
             let len = (req_end - start + 1) as usize;
             let body = if *method == Method::HEAD {
                 Vec::new()
             } else {
                 let mut buf = vec![0u8; len];
-                if file.seek(SeekFrom::Start(start)).is_err() || file.read_exact(&mut buf).is_err() {
+                if file.seek(SeekFrom::Start(start)).is_err() || file.read_exact(&mut buf).is_err()
+                {
                     return Response::builder()
                         .status(StatusCode::INTERNAL_SERVER_ERROR)
                         .body(Vec::new())
@@ -1363,7 +1599,17 @@ fn build_video_http_response(
         }
     }
 
-    // Non-Range request MUST return 200 OK with the full file (never 206 without Content-Range).
+    // Non-Range request MUST return 200 OK with the full file (never 206 without Content-Range),
+    // guarded against unbounded RAM allocation on very large recordings.
+    if *method != Method::HEAD && file_size > MAX_FULL_GET_BYTES {
+        return Response::builder()
+            .status(StatusCode::RANGE_NOT_SATISFIABLE)
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CONTENT_RANGE, format!("bytes */{file_size}"))
+            .body(Vec::new())
+            .unwrap();
+    }
     let body = if *method == Method::HEAD {
         Vec::new()
     } else {
@@ -1438,14 +1684,11 @@ fn handle_video_protocol(
     let save_dir = state.current_save_dir();
     let file_path = {
         let lib = state.library.lock().unwrap();
-        lib.resolve_id(rec_id)
+        resolve_owned_recording(&lib, &save_dir, rec_id).ok()
     };
     let Some(file_path) = file_path else {
         return not_found();
     };
-    if !is_inside_dir(&file_path, &save_dir) || file_path.parent() != Some(save_dir.as_path()) {
-        return not_found();
-    }
 
     let Ok(mut f) = File::open(&file_path) else {
         return not_found();
@@ -1545,9 +1788,7 @@ pub fn run() {
                     "tray_open" => show_main_window(app_h),
                     "tray_folder" => {
                         let dir = app_h.state::<AppState>().current_save_dir();
-                        let _ = app_h
-                            .opener()
-                            .open_path(dir.to_string_lossy().to_string(), None::<&str>);
+                        let _ = platform::open_folder(&dir);
                     }
                     "tray_quit" => {
                         let st = app_h.state::<AppState>();
@@ -1643,7 +1884,8 @@ mod tests {
         );
 
         // Range GET -> must return 206 Partial Content WITH Content-Range
-        let range_resp = build_video_http_response(&mut f, size, &Method::GET, Some("bytes=0-1023"));
+        let range_resp =
+            build_video_http_response(&mut f, size, &Method::GET, Some("bytes=0-1023"));
         assert_eq!(range_resp.status(), StatusCode::PARTIAL_CONTENT);
         assert_eq!(range_resp.body().len(), 1024);
         assert_eq!(
@@ -1690,5 +1932,47 @@ mod tests {
         let (px2, py2) = compute_float_logical_pos(-1920, 0, 1920, 1040, 1.0, 300.0, 64.0);
         assert_eq!(px2, -1110.0);
         assert_eq!(py2, 952.0);
+    }
+
+    #[test]
+    fn video_protocol_rejects_malformed_ranges() {
+        let mut tmp = NamedTempFile::new().unwrap();
+        tmp.write_all(&[0x55u8; 4096]).unwrap();
+        let mut f = File::open(tmp.path()).unwrap();
+        for bad in [
+            "bytes=abc-100",
+            "bytes=0-xyz",
+            "bytes=-0",
+            "bytes=-",
+            "bytes=100",
+            "bytes=99999-100000",
+        ] {
+            let r = build_video_http_response(&mut f, 4096, &Method::GET, Some(bad));
+            assert_eq!(
+                r.status(),
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                "expected 416 for {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_source_ids_urls_and_region_rects() {
+        assert!(is_valid_source_id("screen:0"));
+        assert!(is_valid_source_id("window:12345"));
+        assert!(!is_valid_source_id("screen:abc"));
+        assert!(!is_valid_source_id("../bad"));
+
+        assert!(is_safe_https_url(
+            "https://github.com/tahirshaikh744-design/rekzora"
+        ));
+        assert!(!is_safe_https_url("http://github.com"));
+        assert!(!is_safe_https_url("https://evil.com\nheader"));
+        assert!(!is_safe_https_url("https://user@evil.com"));
+        assert!(!is_safe_https_url("file:///etc/passwd"));
+
+        assert!(sanitize_region_rect(&json!({ "x": 10, "y": 20, "w": 200, "h": 150 })).is_some());
+        assert!(sanitize_region_rect(&json!({ "x": -5, "y": 0, "w": 200, "h": 150 })).is_none());
+        assert!(sanitize_region_rect(&json!({ "x": 0, "y": 0, "w": 5, "h": 5 })).is_none());
     }
 }

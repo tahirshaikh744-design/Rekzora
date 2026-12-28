@@ -13,7 +13,7 @@ Rekzora v2.0.0 migrates the entire desktop runtime and recording engine from **E
 |---|---|---|
 | **App Runtime** | Bundled Chromium + Node.js (`electron`) | Native OS WebView (**WebView2** on Windows, **WebKitGTK** on Linux, **WKWebView** on macOS) + Rust backend |
 | **Platform Support** | Windows only | Windows, Linux, macOS |
-| **Compiled Windows Binary Size** | ~106–116 MB (`electron-builder` setup/portable) | **14.6 MB** (`src-tauri/target/release/rekzora.exe`, 15,304,192 bytes) |
+| **Compiled Windows Binary Size** | ~106–116 MB (`electron-builder` setup/portable) | **14.62 MB** portable (`Rekzora-Portable-2.0.0.exe`) / **3.55 MB** setup (`Rekzora-Setup-2.0.0.exe`) |
 | **Node.js Dependency** | Required Node 22+ & `npm install` | **Zero Node.js dependency** — pure Rust (`cargo`) + static frontend (`src/`) |
 | **IPC & Security Boundary** | `main.js` + `preload.js` (`ipcMain`/`ipcRenderer`) | Tauri v2 `#[tauri::command]` handlers + capability files (`src-tauri/capabilities/{main,floating,region}.json`) + runtime `WindowRole` checks (`guard.rs`) + `src/tauri-bridge.js` |
 | **Screen & Window Capture** | Electron `desktopCapturer` + Chromium `getDisplayMedia` | Pure-Rust `xcap` (`0.11`) screen, window, and custom region capture |
@@ -22,7 +22,7 @@ Rekzora v2.0.0 migrates the entire desktop runtime and recording engine from **E
 | **Video Streaming Protocol** | Electron `protocol.handle('rekzora-video', ...)` | Tauri `register_uri_scheme_protocol("rekzora-video", ...)` serving strict `200`/`206` Byte Range responses (`http://rekzora-video.localhost/<id>/video` on Windows, `rekzora-video://<id>/video` on macOS/Linux) |
 | **Drag-and-Drop to Other Apps** | `webContents.startDrag` | Native `drag` crate (`app_drag_start`) with `assets/icon-32.png` drag icon |
 | **File Reveal & Quick Share** | Electron `shell.showItemInFolder` + `spawn` via PowerShell script | Win32 `SHOpenFolderAndSelectItems` (`platform.rs`) / `open` / `xdg-open` + launcher-prioritized scan in `share.rs` (Start Menu `.lnk` + Registry + Quick Share paths on Windows, `/Applications` on macOS, `PATH` on Linux) |
-| **Test Suite** | JS `node --test` scripts | `cargo test` — **16 Rust unit & security tests** covering guard, schema, atomic store, WebM muxer/validator, capture roundtrip, range protocol, share launcher filtering, and high-DPI clamping |
+| **Test Suite** | JS `node --test` scripts | `cargo test` — **25 Rust unit & security tests** covering guard, schema, atomic store, canonical containment, WebM muxer/validator (`Duration` patch + 8-byte VINT), capture validation & linear resampling, range protocol, share launcher filtering, and high-DPI clamping |
 | **Installer & CI** | `electron-builder` + `build/installer.nsh` | `tauri-apps/tauri-action@v0` + `build/tauri-installer.nsh` + 4-target GitHub Actions matrix (`.github/workflows/release.yml`) |
 
 ---
@@ -87,5 +87,5 @@ Existing Windows v1.0 users upgrading to v2.0.0 keep everything automatically:
 
 ## 5. Verification Status Across Platforms
 
-- **Windows (`x86_64-pc-windows-msvc`):** Locally verified with `cargo test` (**16/16 passing**), `cargo build --release` (**0 warnings**, `14.6 MB` binary), and interactive runtime verification (recording, pause/resume/stop, crash recovery playback, inbuilt player seeking, Show in Folder, Quick Share, floating toolbar, window controls).
+- **Windows (`x86_64-pc-windows-msvc`):** Locally verified with `cargo test` (**25/25 passing**), `scripts\build.ps1 -StopRunning` (**0 warnings**, `Rekzora-Portable-2.0.0.exe` `14.62 MB` + `Rekzora-Setup-2.0.0.exe` `3.55 MB`), and interactive runtime verification (recording, pause/resume/stop, crash recovery playback, inbuilt player seeking, Show in Folder, Quick Share, floating toolbar, window controls).
 - **Linux (`x86_64-unknown-linux-gnu`) & macOS (`aarch64-apple-darwin`, `x86_64-apple-darwin`):** Implemented with cross-platform crates (`xcap`, `cpal`, `drag`, `tauri`) and configured in `.github/workflows/release.yml`, running CI `cargo test` and Tauri bundling on GitHub Actions runners (not locally executed on physical Linux/macOS hardware).

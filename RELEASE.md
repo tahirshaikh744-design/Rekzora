@@ -18,7 +18,7 @@ Update **both** manifests so CI's tag check and bundled metadata match:
 ## Local Pre-Release Verification (Windows)
 
 ```powershell
-# 1. Run all 16 Rust unit & security tests
+# 1. Run all 25 Rust unit & security tests
 cargo test --manifest-path src-tauri\Cargo.toml
 
 # 2. Build Setup + Portable EXEs and SHA256SUMS.txt into dist\

@@ -1,9 +1,10 @@
-use std::io::{self, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 
 /// Pure-Rust streaming EBML/WebM muxer (`V_VP8` video + optional `A_OPUS` audio).
 /// Uses an unknown-size Segment and unknown-size Clusters flushed at ~1s boundaries,
 /// enforcing strictly monotonic non-decreasing Cluster & block timestamps so all
 /// normal and crash-recovered `.webm` files play reliably in WebView2, VLC, and WMP.
+/// Reserves an 11-byte `Duration` slot inside `Info` that is patched on clean finish.
 pub struct WebmMuxer<W: Write> {
     writer: W,
     header_written: bool,
@@ -15,26 +16,25 @@ pub struct WebmMuxer<W: Write> {
     last_block_ts_ms: u64,
     bytes_written: u64,
     clusters_written: u64,
+    duration_value_offset: Option<u64>,
 }
 
 fn encode_vint_size(val: u64) -> Vec<u8> {
-    if val < 0x7f {
-        vec![(val as u8) | 0x80]
-    } else if val < 0x3fff {
-        let v = val | 0x4000;
-        vec![(v >> 8) as u8, (v & 0xff) as u8]
-    } else if val < 0x1f_ffff {
-        let v = val | 0x20_0000;
-        vec![(v >> 16) as u8, ((v >> 8) & 0xff) as u8, (v & 0xff) as u8]
-    } else {
-        let v = val | 0x1000_0000;
-        vec![
-            (v >> 24) as u8,
-            ((v >> 16) & 0xff) as u8,
-            ((v >> 8) & 0xff) as u8,
-            (v & 0xff) as u8,
-        ]
+    for len in 1..=8usize {
+        let max_val = (1u64 << (7 * len)) - 2; // reserve all-ones for unknown size
+        if val <= max_val {
+            let mut out = vec![0u8; len];
+            let mut v = val;
+            for i in (0..len).rev() {
+                out[i] = (v & 0xff) as u8;
+                v >>= 8;
+            }
+            out[0] |= 1u8 << (8 - len);
+            return out;
+        }
     }
+    // Unbounded fallback (unknown size marker)
+    vec![0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
 }
 
 fn ebml_id_bytes(id: u32) -> Vec<u8> {
@@ -105,6 +105,7 @@ impl<W: Write> WebmMuxer<W> {
             last_block_ts_ms: 0,
             bytes_written: 0,
             clusters_written: 0,
+            duration_value_offset: None,
         }
     }
 
@@ -147,11 +148,17 @@ impl<W: Write> WebmMuxer<W> {
             0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
         ])?;
 
-        // 3. Info (TimecodeScale = 1ms)
+        // 3. Info (TimecodeScale = 1ms + fixed 11-byte Duration float64 slot)
         let mut info_body = Vec::new();
         info_body.extend(ebml_uint(0x2ad7b1, 1_000_000));
         info_body.extend(ebml_str(0x4d80, "Rekzora"));
         info_body.extend(ebml_str(0x5741, "Rekzora"));
+        let dur_rel_in_body = info_body.len() + 3; // after 0x44, 0x89, 0x88
+        info_body.extend(ebml_float64(0x4489, 0.0));
+        let info_hdr_len =
+            ebml_id_bytes(0x1549_a966).len() + encode_vint_size(info_body.len() as u64).len();
+        self.duration_value_offset =
+            Some(self.bytes_written + info_hdr_len as u64 + dur_rel_in_body as u64);
         let info = ebml_element(0x1549_a966, &info_body);
         self.write_all_counted(&info)?;
 
@@ -261,6 +268,22 @@ impl<W: Write> WebmMuxer<W> {
     }
 }
 
+impl<W: Write + Seek> WebmMuxer<W> {
+    /// Patch the reserved `Duration` (0x4489, float64 in ms) inside `Info`
+    /// so players display accurate length and seek smoothly.
+    pub fn patch_duration(&mut self, duration_ms: u64) -> io::Result<()> {
+        self.writer.flush()?;
+        if let Some(off) = self.duration_value_offset {
+            let end_pos = self.writer.seek(SeekFrom::End(0))?;
+            self.writer.seek(SeekFrom::Start(off))?;
+            self.writer.write_all(&(duration_ms as f64).to_be_bytes())?;
+            self.writer.seek(SeekFrom::Start(end_pos))?;
+            self.writer.flush()?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,10 +297,18 @@ mod tests {
             muxer.write_header().unwrap();
             // Deliberately interleave out-of-order audio/video timestamps
             muxer.write_block(1, 0, true, &[0x10, 0x02, 0x00]).unwrap();
-            muxer.write_block(2, 1000, true, &[0xf8, 0xff, 0xfe]).unwrap();
-            muxer.write_block(1, 33, false, &[0x11, 0x02, 0x00]).unwrap();
-            muxer.write_block(2, 1020, true, &[0xf8, 0xff, 0xfe]).unwrap();
-            muxer.write_block(1, 2050, true, &[0x10, 0x02, 0x00]).unwrap();
+            muxer
+                .write_block(2, 1000, true, &[0xf8, 0xff, 0xfe])
+                .unwrap();
+            muxer
+                .write_block(1, 33, false, &[0x11, 0x02, 0x00])
+                .unwrap();
+            muxer
+                .write_block(2, 1020, true, &[0xf8, 0xff, 0xfe])
+                .unwrap();
+            muxer
+                .write_block(1, 2050, true, &[0x10, 0x02, 0x00])
+                .unwrap();
             muxer.finish().unwrap();
         }
         let res = check_webm(&buf);
@@ -323,5 +354,28 @@ mod tests {
                 cluster_tcs
             );
         }
+    }
+
+    #[test]
+    fn muxer_encodes_large_vint_and_patches_duration() {
+        // 5-byte VINT check (> 256 MB)
+        let v = encode_vint_size(300_000_000);
+        assert_eq!(v.len(), 5);
+        assert_eq!(v[0] & 0xf8, 0x08); // 5-byte marker bit
+
+        let mut cursor = std::io::Cursor::new(Vec::<u8>::new());
+        let dur_off;
+        {
+            let mut muxer = WebmMuxer::new(&mut cursor, 640, 360, false);
+            muxer.write_header().unwrap();
+            dur_off = muxer.duration_value_offset.unwrap() as usize;
+            muxer.write_block(1, 0, true, &[0x10, 0x02]).unwrap();
+            muxer.write_block(1, 2500, false, &[0x11, 0x02]).unwrap();
+            muxer.patch_duration(2500).unwrap();
+        }
+        let buf = cursor.into_inner();
+        let patched = f64::from_be_bytes(buf[dur_off..dur_off + 8].try_into().unwrap());
+        assert_eq!(patched, 2500.0);
+        assert!(check_webm(&buf).valid);
     }
 }

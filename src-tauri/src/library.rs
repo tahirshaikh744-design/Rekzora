@@ -88,6 +88,43 @@ pub fn is_inside_dir(file_path: &Path, dir: &Path) -> bool {
     file_path.starts_with(dir) && file_path != dir
 }
 
+/// Strict containment check defending against symlinks and path traversal:
+/// verifies `file_path` is a regular file (not a symlink) whose canonical parent
+/// directory matches canonical `dir`.
+pub fn is_inside_dir_canonical(file_path: &Path, dir: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(file_path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return false;
+    }
+    let (Ok(canon_file), Ok(canon_dir)) = (fs::canonicalize(file_path), fs::canonicalize(dir))
+    else {
+        return false;
+    };
+    canon_file.starts_with(&canon_dir) && canon_file.parent() == Some(canon_dir.as_path())
+}
+
+fn files_equal(a: &Path, b: &Path) -> std::io::Result<bool> {
+    let mut fa = File::open(a)?;
+    let mut fb = File::open(b)?;
+    if fa.metadata()?.len() != fb.metadata()?.len() {
+        return Ok(false);
+    }
+    let mut buf_a = vec![0u8; 64 * 1024];
+    let mut buf_b = vec![0u8; 64 * 1024];
+    loop {
+        let na = fa.read(&mut buf_a)?;
+        if na == 0 {
+            return Ok(fb.read(&mut buf_b)? == 0);
+        }
+        fb.read_exact(&mut buf_b[..na])?;
+        if buf_a[..na] != buf_b[..na] {
+            return Ok(false);
+        }
+    }
+}
+
 pub fn provision_save_dir(dir: &Path) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let probe = dir.join(format!(".rekzora-write-test-{}", std::process::id()));
@@ -118,20 +155,19 @@ pub fn finalize_move(temp_path: &Path, final_path: &Path) -> std::io::Result<()>
             }
         }
     }
-    // Cross-volume fallback: copy -> verify -> rename
+    // Cross-volume fallback: copy -> sync -> byte-for-byte verify -> rename
     let mut rb = [0u8; 4];
     rand::rng().fill_bytes(&mut rb);
     let hex: String = rb.iter().map(|b| format!("{b:02x}")).collect();
     let part = PathBuf::from(format!("{}.part-{hex}", final_path.display()));
     fs::copy(temp_path, &part)?;
-    let a = fs::metadata(temp_path)?.len();
-    let b = fs::metadata(&part)?.len();
-    if a != b {
+    if let Ok(pf) = File::open(&part) {
+        let _ = pf.sync_all();
+    }
+    let verified = files_equal(temp_path, &part).unwrap_or(false);
+    if !verified {
         let _ = fs::remove_file(&part);
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            "copy verification failed",
-        ));
+        return Err(std::io::Error::other("copy integrity verification failed"));
     }
     if let Err(e) = fs::rename(&part, final_path) {
         let _ = fs::remove_file(&part);
@@ -151,7 +187,9 @@ pub fn read_head(path: &Path, max_bytes: usize) -> std::io::Result<Vec<u8>> {
 }
 
 pub fn date_stamp() -> String {
-    chrono::Local::now().format("%Y-%m-%d at %H.%M.%S").to_string()
+    chrono::Local::now()
+        .format("%Y-%m-%d at %H.%M.%S")
+        .to_string()
 }
 
 fn sanitize_lib_db(raw: &Value) -> Value {
@@ -215,7 +253,9 @@ impl LibraryManager {
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
             let pb = PathBuf::from(&key);
-            if let Some(id) = existing_id.filter(|i| is_library_id(i) && !self.id_to_path.contains_key(i)) {
+            if let Some(id) =
+                existing_id.filter(|i| is_library_id(i) && !self.id_to_path.contains_key(i))
+            {
                 self.id_to_path.insert(id.clone(), pb.clone());
                 self.path_to_id.insert(pb, id);
             } else {
@@ -297,7 +337,11 @@ impl LibraryManager {
         };
         for entry in rd.flatten() {
             let p = entry.path();
-            if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("webm")) != Some(true) {
+            if p.extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("webm"))
+                != Some(true)
+            {
                 continue;
             }
             let Ok(st) = fs::metadata(&p) else { continue };
@@ -371,17 +415,24 @@ impl LibraryManager {
                     .get("systemAudio")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false),
-                webcam: meta.get("webcam").and_then(|v| v.as_bool()).unwrap_or(false),
-                partial: meta.get("partial").and_then(|v| v.as_bool()).unwrap_or(false),
+                webcam: meta
+                    .get("webcam")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                partial: meta
+                    .get("partial")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
                 recovered: meta
                     .get("recovered")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false),
             });
         }
-        entries.sort_by(|a, b| b.created.cmp(&a.created));
+        entries.sort_by_key(|a| std::cmp::Reverse(a.created));
 
-        // Prune stale DB keys whose files vanished
+        // Prune stale DB keys ONLY inside the active save_dir so temporarily
+        // disconnected external drives / previous folders keep their metadata.
         let stale: Vec<PathBuf> = self
             .db
             .data
@@ -390,10 +441,11 @@ impl LibraryManager {
                 m.keys()
                     .map(PathBuf::from)
                     .filter(|p| {
-                        p.extension()
-                            .and_then(|e| e.to_str())
-                            .map(|e| e.eq_ignore_ascii_case("webm"))
-                            == Some(true)
+                        p.parent() == Some(save_dir)
+                            && p.extension()
+                                .and_then(|e| e.to_str())
+                                .map(|e| e.eq_ignore_ascii_case("webm"))
+                                == Some(true)
                             && !p.exists()
                     })
                     .collect()
@@ -407,7 +459,11 @@ impl LibraryManager {
         entries
     }
 
-    pub fn scan_recoverables(&self, tmp_dir: &Path, manifests: &ManifestStore) -> Vec<RecoveryEntry> {
+    pub fn scan_recoverables(
+        &self,
+        tmp_dir: &Path,
+        manifests: &ManifestStore,
+    ) -> Vec<RecoveryEntry> {
         let mut out = Vec::new();
         for m in manifests.list_all() {
             if matches!(m.finalization.as_str(), "completed" | "partial") {
@@ -458,5 +514,57 @@ impl LibraryManager {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn sanitize_name_and_library_id_validation() {
+        assert_eq!(
+            sanitize_name("a/b\\c:d*e?f\"g<h>i|j"),
+            "a-b-c-d-e-f-g-h-i-j"
+        );
+        assert_eq!(sanitize_name("   "), "Untitled");
+        assert!(is_library_id("r_012345abcdef"));
+        assert!(!is_library_id("../secret"));
+        assert!(!is_library_id("r_ABCDEF012345"));
+    }
+
+    #[test]
+    fn canonical_containment_and_copy_verification() {
+        let dir = tempdir().unwrap();
+        let other = tempdir().unwrap();
+        let valid = dir.path().join("take.webm");
+        let outside = other.path().join("outside.webm");
+        fs::write(&valid, b"hello webm data").unwrap();
+        fs::write(&outside, b"hello webm data").unwrap();
+
+        assert!(is_inside_dir_canonical(&valid, dir.path()));
+        assert!(!is_inside_dir_canonical(&outside, dir.path()));
+        assert!(!is_inside_dir_canonical(
+            &dir.path().join("..\\outside.webm"),
+            dir.path()
+        ));
+        assert!(files_equal(&valid, &outside).unwrap());
+
+        fs::write(&outside, b"different bytes").unwrap();
+        assert!(!files_equal(&valid, &outside).unwrap());
+    }
+
+    #[test]
+    fn finalize_move_preserves_exact_content() {
+        let src_dir = tempdir().unwrap();
+        let dst_dir = tempdir().unwrap();
+        let src = src_dir.path().join("rec.webm");
+        let dst = dst_dir.path().join("saved.webm");
+        let payload: Vec<u8> = (0..150_000).map(|i| (i % 251) as u8).collect();
+        fs::write(&src, &payload).unwrap();
+        finalize_move(&src, &dst).unwrap();
+        assert!(!src.exists());
+        assert_eq!(fs::read(&dst).unwrap(), payload);
     }
 }

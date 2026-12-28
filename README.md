@@ -28,11 +28,11 @@ Rekzora v2.0.0 is completely migrated from Electron + Node.js (`v1.0.x`) to **Ta
 
 - **Tiny Native Footprint:** Built on **Tauri v2 + Rust** using your OS's native WebView (**WebView2** on Windows, **WebKitGTK** on Linux, **WKWebView** on macOS) — producing a **14.6 MB** standalone Windows executable (`rekzora.exe`).
 - **Offline-First & Private:** Zero accounts, zero telemetry, zero outbound network connections. All recordings, manifests, and settings stay locally on disk.
-- **Screen, Window & Region Capture:** Pure-Rust screen/window/custom-region capture powered by `xcap` (`0.11`) with live webcam PiP support and non-focusable always-on-top floating control bar (`Pause`, `Resume`, `Stop`).
+- **Screen, Window & Region Capture:** Pure-Rust screen/window/custom-region capture powered by `xcap` (`0.11`) with a non-focusable always-on-top floating control bar (`Pause`, `Resume`, `Stop`). *(Webcam Picture-in-Picture compositing is not yet implemented in the native Rust engine.)*
 - **Pure-Rust VP8 + Opus Recording Engine:** Encodes real-time `V_VP8` video (`vp8-encoder`, RFC 6386) and `A_OPUS` 48 kHz stereo audio (`cpal` + Windows WASAPI loopback) directly through a custom streaming `WebmMuxer` with periodic `sync_data()` disk flushes.
 - **Crash-Safe Recovery:** Active sessions write atomic crash-recovery manifests alongside streaming `.webm` chunks. Interrupted recordings can be recovered or discarded cleanly on next launch.
 - **Inbuilt Library, Seekable Player & Quick Share:** Opaque `r_*` library IDs, strict `200`/`206` HTTP Byte Range streaming via custom `rekzora-video` protocol (supporting both new VP8 and legacy VP9 `.webm` files), native drag-out (`drag` crate), `Show in Folder`, and direct **Quick Share / LocalSend / Nearby Share** launcher detection.
-- **Dark & Light Themes + Custom Shortcuts:** Instant theme switch, customizable global hotkeys (`Ctrl+Alt+R` toggle record, `Ctrl+Alt+P` pause/resume), and optional close-to-tray behavior.
+- **Dark & Light Themes + Custom Shortcuts:** Instant theme switch, customizable global hotkeys (`F9` toggle record, `F10` pause/resume by default; configurable to `F8`–`F12`), and optional close-to-tray behavior.
 
 ---
 
@@ -42,10 +42,10 @@ Rekzora v2.0.0 is completely migrated from Electron + Node.js (`v1.0.x`) to **Ta
 |---|---|---|
 | **Runtime** | Bundled Electron + Chromium + Node.js | **Tauri v2 + Rust** + OS native WebView |
 | **OS Support** | Windows only | **Windows, macOS (`arm64` & `x64`), Linux** |
-| **Windows Binary Size** | ~106–116 MB (`electron-builder`) | **14.6 MB** (`rekzora.exe`) |
+| **Windows Binary Size** | ~106–116 MB (`electron-builder`) | **14.62 MB** portable / **3.55 MB** NSIS setup |
 | **Capture & Audio** | `desktopCapturer` + browser `MediaRecorder` (`VP9`) | Native Rust thread: `xcap` + `cpal` (WASAPI loopback) + `vp8-encoder` + `opus1` + streaming `WebmMuxer` (`V_VP8` / `A_OPUS`) |
 | **Security & IPC** | `main.js` + `preload.js` | Per-window Tauri capabilities (`capabilities/{main,floating,region}.json`) + `guard.rs` `WindowRole` + `src/tauri-bridge.js` |
-| **Test Suite** | Legacy JS tests (`node --test`) | `cargo test` (**16 Rust unit & security tests**) |
+| **Test Suite** | Legacy JS tests (`node --test`) | `cargo test` (**25 Rust unit & security tests**) |
 | **Existing User Data** | `%APPDATA%\Rekzora` | **100% preserved** (`%APPDATA%\Rekzora` + legacy VP9 `.webm` playback) |
 
 Full migration guide: **[MIGRATION.md](MIGRATION.md)**.
@@ -59,7 +59,7 @@ Capture encoding is handled natively in `src-tauri/src/capture.rs`:
 - **Container & Codecs:** `WebM` (`V_VP8` video + `A_OPUS` 48 kHz stereo audio). Legacy Electron-era `VP9` `.webm` files continue playing cleanly in the inbuilt player.
 - **Resolution Presets:** `auto` caps the long edge at **1920 px** (`1080p` ceiling) for smooth real-time pure-Rust VP8 frame pacing. Explicit `240p`, `360p`, `480p`, `720p`, `1080p`, `1440p` (2560 px), and `2160p` (3840 px) presets are selectable in Settings.
 - **Quality Presets:** `low` (2.5 Mbps), `medium` (5.5 Mbps), `high` (10.0 Mbps), and `ultra` (18.0 Mbps) base bitrates at 1080p, scaled proportionally by pixel area (`max(factor, 0.4)`) and clamped between **1.2 Mbps** and **32.0 Mbps**.
-- **Frame Rates:** `15`, `24`, `30`, and `60` FPS.
+- **Frame Rates:** `24`, `30`, and `60` FPS.
 
 ---
 
@@ -94,7 +94,7 @@ Rekzora uses OS-standard directories without storing anything remotely:
 ### Run Tests & Build
 
 ```powershell
-# Run all 16 Rust unit & security tests
+# Run all 25 Rust unit & security tests
 cargo test --manifest-path src-tauri\Cargo.toml
 
 # Build Windows Setup + Portable EXEs + SHA256SUMS.txt in dist\

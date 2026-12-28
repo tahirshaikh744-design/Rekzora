@@ -28,7 +28,7 @@ Rekzora v2.0.0 runs on **Tauri v2 + Rust** (`src-tauri/`) with a zero-framework 
 ## Running & Testing Locally
 
 ```powershell
-# Run Rust unit & security test suite (16 tests)
+# Run Rust unit & security test suite (25 tests)
 cargo test --manifest-path src-tauri\Cargo.toml
 
 # Run in development mode (with cargo-tauri installed)

@@ -62,68 +62,74 @@ impl Default for Settings {
     }
 }
 
-pub fn valid_save_dir(v: &Value) -> Result<Option<String>, ()> {
+pub fn valid_save_dir(v: &Value) -> Result<Option<String>, &'static str> {
     if v.is_null() {
         return Ok(None);
     }
     let Some(s) = v.as_str() else {
-        return Err(());
+        return Err("saveDir must be a string or null");
     };
     if s.is_empty() {
         return Ok(None);
     }
     if s.contains('\0') || s.len() > 1024 {
-        return Err(());
+        return Err("saveDir contains invalid characters or exceeds length limit");
+    }
+    if std::path::Path::new(s)
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("saveDir must not contain parent-directory traversal");
     }
     if abs_path_re().is_match(s) {
         return Ok(Some(s.to_string()));
     }
-    Err(())
+    Err("saveDir must be an absolute path")
 }
 
-pub fn check_value(field: &str, value: &Value) -> Result<Value, ()> {
+pub fn check_value(field: &str, value: &Value) -> Result<Value, &'static str> {
     match field {
         "theme" => match value.as_str() {
             Some("dark") | Some("light") => Ok(value.clone()),
-            _ => Err(()),
+            _ => Err("invalid theme"),
         },
         "themeMigrated" | "mic" | "sysAudio" | "webcam" | "closeToTray" | "eulaAccepted" => {
             if value.is_boolean() {
                 Ok(value.clone())
             } else {
-                Err(())
+                Err("expected boolean")
             }
         }
         "mode" => match value.as_str() {
             Some("fullscreen") | Some("window") | Some("region") => Ok(value.clone()),
-            _ => Err(()),
+            _ => Err("invalid mode"),
         },
         "fps" => match value.as_i64() {
             Some(24) | Some(30) | Some(60) => Ok(value.clone()),
-            _ => Err(()),
+            _ => Err("invalid fps"),
         },
         "quality" => match value.as_str() {
             Some("low") | Some("medium") | Some("high") | Some("ultra") => Ok(value.clone()),
-            _ => Err(()),
+            _ => Err("invalid quality"),
         },
         "resolution" => match value.as_str() {
             Some(s) if RESOLUTIONS.contains(&s) => Ok(value.clone()),
-            _ => Err(()),
+            _ => Err("invalid resolution"),
         },
         "countdown" => match value.as_i64() {
             Some(0) | Some(3) | Some(5) => Ok(value.clone()),
-            _ => Err(()),
+            _ => Err("invalid countdown"),
         },
         "hotkeyToggle" | "hotkeyPause" => match value.as_str() {
             Some(s) if s.len() <= 24 && hotkey_re().is_match(s) => Ok(value.clone()),
-            _ => Err(()),
+            _ => Err("invalid hotkey"),
         },
         "saveDir" => match valid_save_dir(value) {
             Ok(Some(s)) => Ok(Value::String(s)),
             Ok(None) => Ok(Value::Null),
-            Err(()) => Err(()),
+            Err(msg) => Err(msg),
         },
-        _ => Err(()),
+        _ => Err("unknown field"),
     }
 }
 
@@ -163,14 +169,15 @@ pub fn validate_patch(patch: &Value) -> PatchResult {
     };
     for (k, v) in obj {
         if !KNOWN_KEYS.contains(&k.as_str()) {
-            out.errors.push(format!("unknown setting \"{k}\" — dropped"));
+            out.errors
+                .push(format!("unknown setting \"{k}\" — dropped"));
             continue;
         }
         match check_value(k, v) {
             Ok(clean) => {
                 out.data.insert(k.clone(), clean);
             }
-            Err(()) => {
+            Err(_) => {
                 out.errors.push(format!(
                     "invalid value for \"{k}\" — dropped (use one of the schema's valid values)"
                 ));
@@ -245,6 +252,8 @@ mod tests {
     fn accepts_windows_and_unix_absolute_save_dirs() {
         assert!(valid_save_dir(&json!("C:\\Users\\test\\Videos")).is_ok());
         assert!(valid_save_dir(&json!("/home/test/Videos")).is_ok());
+        assert!(valid_save_dir(&json!("C:\\Users\\test\\..\\escape")).is_err());
+        assert!(valid_save_dir(&json!("/home/test/../escape")).is_err());
         assert!(valid_save_dir(&json!("relative/dir")).is_err());
         assert!(valid_save_dir(&json!("C:\\bad\0path")).is_err());
     }

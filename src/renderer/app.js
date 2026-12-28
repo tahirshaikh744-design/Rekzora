@@ -242,7 +242,7 @@
     $('#set-close-tray').dataset.on = settings.closeToTray ? '1' : '0';
     $('#set-folder').textContent = settings.saveDir;
     $('#set-folder').title = settings.saveDir;
-    $('#set-version').textContent = settings.appVersion || '1.0.0';
+    $('#set-version').textContent = settings.appVersion || '2.0.0';
   }
 
   function syncSeg(id, attr, value) {
@@ -253,13 +253,21 @@
   }
 
   async function saveSettings(patch) {
-    Object.assign(settings, patch);
-    const res = await rekzora.settings.set(patch);
-    /* the main process is authoritative: it can refuse fields (schema) or
-       an unwritable saveDir — surface refusals instead of failing silently */
-    if (res && res.error) toast(res.error, { level: 'warn' });
-    settings = res;
-    applySettings();
+    const prev = settings ? { ...settings } : null;
+    if (settings) Object.assign(settings, patch);
+    try {
+      const res = await rekzora.settings.set(patch);
+      /* the main process is authoritative: it can refuse fields (schema) or
+         an unwritable saveDir — surface refusals instead of failing silently */
+      if (res && res.error) toast(res.error, { level: 'warn' });
+      settings = res;
+      applySettings();
+    } catch (e) {
+      if (prev) settings = prev;
+      applySettings();
+      toast('Could not save settings — please try again.', { level: 'error' });
+      rekzora.log('saveSettings failed:', e && (e.message || String(e)));
+    }
   }
   const saveSettingsDebounced = saveSettings;
 
@@ -283,7 +291,15 @@
   }
   $('#dev-mic').addEventListener('click', () => toggleDevice('dev-mic', 'mic'));
   $('#dev-sys').addEventListener('click', () => toggleDevice('dev-sys', 'sysAudio'));
-  $('#dev-cam').addEventListener('click', () => toggleDevice('dev-cam', 'webcam'));
+  $('#dev-cam').addEventListener('click', () => {
+    setDeviceState('dev-cam', false);
+    if (settings && settings.webcam) saveSettings({ webcam: false });
+    toast('Webcam Picture-in-Picture is not yet supported in the native Rust engine.', {
+      sub: 'Camera recording is planned for a future release.',
+      level: 'warn',
+      duration: 6000
+    });
+  });
 
   /* navigation */
   function switchPage(name) {
@@ -403,8 +419,11 @@
   async function startRegionFlow(source) {
     return new Promise((resolve) => {
       let settled = false;
+      let timerId = null;
       const off = rekzora.region.onResult(async ({ rect }) => {
+        if (settled) return;
         settled = true;
+        if (timerId) { clearTimeout(timerId); timerId = null; }
         off();
         if (!rect || rect.w < 20 || rect.h < 20) {
           toast('Region too small — recording cancelled.');
@@ -422,7 +441,7 @@
       });
       rekzora.region.begin({ sourceId: source.id, bounds: source.bounds, scaleFactor: source.scaleFactor });
       // safety: if overlay cancelled while we listen (also handled via onResult)
-      setTimeout(() => { if (!settled) { off(); resolve(); } }, 300000);
+      timerId = setTimeout(() => { if (!settled) { settled = true; off(); resolve(); } }, 300000);
     });
   }
 
@@ -641,7 +660,7 @@
   /* In-window fallback for the same shortcuts (works even if the global
      registration was stolen by another app — while Rekzora is focused). */
   window.addEventListener('keydown', (e) => {
-    if (e.repeat) return;
+    if (e.repeat || !settings) return;
     const tag = e.target && e.target.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (e.key === settings.hotkeyToggle) {
@@ -965,7 +984,7 @@
       dt.title = 'Hold and drag this tile into an open sharing app window';
       dt.draggable = true;
       dt.ondragstart = (e) => {
-        e.preventDefault(); // Qt/Electron takes over as a native file drag
+        e.preventDefault(); // OS takes over as a native file drag
         rekzora.drag.start(item.id);
       };
       const ico = document.createElement('div');

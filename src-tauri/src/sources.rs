@@ -27,7 +27,12 @@ pub struct CaptureSource {
     pub primary: bool,
 }
 
-fn rgba_to_jpeg_data_url(img: &image::RgbaImage, max_w: u32, max_h: u32, quality: u8) -> Option<String> {
+fn rgba_to_jpeg_data_url(
+    img: &image::RgbaImage,
+    max_w: u32,
+    max_h: u32,
+    quality: u8,
+) -> Option<String> {
     if img.width() == 0 || img.height() == 0 {
         return None;
     }
@@ -53,7 +58,11 @@ fn rgba_to_jpeg_data_url(img: &image::RgbaImage, max_w: u32, max_h: u32, quality
 }
 
 fn logical_monitor_bounds(m: &Monitor, scale_factor: f32) -> DisplayBounds {
-    let sf = if scale_factor > 0.0 { scale_factor as f64 } else { 1.0 };
+    let sf = if scale_factor > 0.0 {
+        scale_factor as f64
+    } else {
+        1.0
+    };
     DisplayBounds {
         x: ((m.x().unwrap_or(0) as f64) / sf).round() as i32,
         y: ((m.y().unwrap_or(0) as f64) / sf).round() as i32,

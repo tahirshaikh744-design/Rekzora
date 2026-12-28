@@ -56,7 +56,7 @@ pub fn reveal_in_folder(file_path: &Path) -> Result<(), String> {
             .raw_arg(format!("/select,\"{}\"", file_path.display()))
             .spawn()
             .map_err(|e| e.to_string())?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(target_os = "macos")]
     {
@@ -65,7 +65,7 @@ pub fn reveal_in_folder(file_path: &Path) -> Result<(), String> {
             .arg(file_path)
             .spawn()
             .map_err(|e| e.to_string())?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(target_os = "linux")]
     {
@@ -74,7 +74,7 @@ pub fn reveal_in_folder(file_path: &Path) -> Result<(), String> {
             .arg(target)
             .spawn()
             .map_err(|e| e.to_string())?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
@@ -91,7 +91,7 @@ pub fn open_folder(dir: &Path) -> Result<(), String> {
             .arg(dir)
             .spawn()
             .map_err(|e| e.to_string())?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(target_os = "macos")]
     {
@@ -99,7 +99,7 @@ pub fn open_folder(dir: &Path) -> Result<(), String> {
             .arg(dir)
             .spawn()
             .map_err(|e| e.to_string())?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(target_os = "linux")]
     {
@@ -107,7 +107,7 @@ pub fn open_folder(dir: &Path) -> Result<(), String> {
             .arg(dir)
             .spawn()
             .map_err(|e| e.to_string())?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
@@ -124,7 +124,7 @@ pub fn open_with_dialog(file_path: &Path) -> Result<(), String> {
             .arg(file_path)
             .spawn()
             .map_err(|e| e.to_string())?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(target_os = "macos")]
     {
@@ -132,7 +132,7 @@ pub fn open_with_dialog(file_path: &Path) -> Result<(), String> {
             .arg(file_path)
             .spawn()
             .map_err(|e| e.to_string())?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(target_os = "linux")]
     {
@@ -140,7 +140,7 @@ pub fn open_with_dialog(file_path: &Path) -> Result<(), String> {
             .arg(file_path)
             .spawn()
             .map_err(|e| e.to_string())?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {

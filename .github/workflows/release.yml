@@ -114,11 +114,20 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+          components: rustfmt, clippy
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
           workspaces: "./src-tauri -> target"
+
+      - name: Check formatting (rustfmt)
+        working-directory: src-tauri
+        run: cargo fmt -- --check
+
+      - name: Lint (clippy)
+        working-directory: src-tauri
+        run: cargo clippy --target ${{ matrix.target }} --all-targets -- -D warnings
 
       - name: Run Rust unit & security test suite
         working-directory: src-tauri

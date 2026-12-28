@@ -1,5 +1,5 @@
-/// Minimal EBML/WebM structural validator (1:1 port of `lib/webm-check.js`).
-/// Verifies EBML header, `webm`/`matroska` doctype, Segment, and at least one Cluster.
+//! Minimal EBML/WebM structural validator (1:1 port of `lib/webm-check.js`).
+//! Verifies EBML header, `webm`/`matroska` doctype, Segment, and at least one Cluster.
 
 pub const ID_EBML: u32 = 0x1a45_dfa3;
 pub const ID_SEGMENT: u32 = 0x1853_8067;
@@ -208,7 +208,9 @@ pub fn check_webm(buf: &[u8]) -> WebmCheckResult {
             break;
         }
         let body_start = pos + id_len + size_len;
-        let step = size_val.unwrap_or(0).min(scan_end.saturating_sub(body_start));
+        let step = size_val
+            .unwrap_or(0)
+            .min(scan_end.saturating_sub(body_start));
         pos = body_start + step;
         steps += 1;
     }

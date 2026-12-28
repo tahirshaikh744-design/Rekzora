@@ -36,7 +36,7 @@ impl RecState {
             (self, to),
             (Created, Recording | Discarded | Failed)
                 | (Recording, Recording | Stopping | Discarded | Failed)
-                | (Stopping, Finalizing | Failed)
+                | (Stopping, Finalizing | Discarded | Failed)
                 | (Finalizing, Completed | Partial | Failed)
         )
     }
@@ -111,8 +111,16 @@ impl RecordingRegistry {
         unreachable!("128-bit random collision")
     }
 
-    pub fn create(&mut self, owner_label: &str, tmp_dir: &std::path::Path) -> Result<RecordingSession, RegistryError> {
-        let live = self.sessions.values().filter(|s| !s.state.is_terminal()).count();
+    pub fn create(
+        &mut self,
+        owner_label: &str,
+        tmp_dir: &std::path::Path,
+    ) -> Result<RecordingSession, RegistryError> {
+        let live = self
+            .sessions
+            .values()
+            .filter(|s| !s.state.is_terminal())
+            .count();
         if live >= self.max_sessions {
             return Err(RegistryError::TooManySessions);
         }
@@ -224,7 +232,9 @@ mod tests {
         ));
 
         // Valid chunk auto-promotes Created -> Recording
-        let updated = reg.record_chunk(&s.recording_id, "main", 512, false).unwrap();
+        let updated = reg
+            .record_chunk(&s.recording_id, "main", 512, false)
+            .unwrap();
         assert_eq!(updated.state, RecState::Recording);
         assert_eq!(updated.bytes, 512);
 
@@ -234,5 +244,13 @@ mod tests {
         reg.transit(&s.recording_id, RecState::Completed).unwrap();
         reg.forget(&s.recording_id);
         assert!(reg.get(&s.recording_id).is_none());
+
+        // Discard transition from Stopping is legal
+        let s2 = reg.create("main", dir.path()).unwrap();
+        reg.transit(&s2.recording_id, RecState::Recording).unwrap();
+        reg.transit(&s2.recording_id, RecState::Stopping).unwrap();
+        reg.transit(&s2.recording_id, RecState::Discarded).unwrap();
+        reg.forget(&s2.recording_id);
+        assert!(reg.get(&s2.recording_id).is_none());
     }
 }

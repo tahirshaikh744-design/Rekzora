@@ -65,7 +65,7 @@
         sourceName: cfg.source ? cfg.source.name : null,
         displayBounds: cfg.displayBounds || null,
         region: cfg.region || null,
-        fps: Math.min(60, Math.max(24, Number(cfg.fps) || 30)),
+        fps: Number(cfg.fps) || 30,
         quality: cfg.quality || 'high',
         resolution: cfg.resolution || 'auto',
         mic: !!cfg.mic,

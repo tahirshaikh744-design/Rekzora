@@ -21,8 +21,8 @@
 
 | Gate | Status | Notes |
 |---|---|---|
-| Rust unit & security suite (`cargo test`) | ✅ Verified on Windows | **16/16 pass · 0 fail · 0 skipped** (`cargo test --manifest-path src-tauri\Cargo.toml`) |
-| Windows optimized release build (`cargo build --release`) | ✅ Verified on Windows | **0 compiler warnings** · `src-tauri/target/release/rekzora.exe` (**14.6 MB**) |
+| Rust unit & security suite (`cargo test`) | ✅ Verified on Windows | **25/25 pass · 0 fail · 0 skipped** (`cargo test --manifest-path src-tauri\Cargo.toml`, `1.02s`) |
+| Windows Setup + Portable build (`scripts\build.ps1`) | ✅ Verified on Windows | **0 warnings** · `Rekzora-Portable-2.0.0.exe` (**14.62 MB**), `Rekzora-Setup-2.0.0.exe` (**3.55 MB**), `SHA256SUMS.txt` |
 | GitHub Actions 4-target CI workflow ready | ✅ Configured | `.github/workflows/release.yml` (`windows-latest`, `ubuntu-22.04`, `macos-latest` ARM64 + x64) with version guard + `cargo test` + `tauri-action@v0` |
 | Live Windows VM clean-install test of NSIS bundle | ⬜ Pending CI / Release artifact | Requires running `tauri build` or pushing tag `v2.0.0` |
 | Physical macOS & Linux runtime smoke test | ⬜ Not executed locally | Cross-platform crates & CI matrix configured; requires CI / target hardware testing |
