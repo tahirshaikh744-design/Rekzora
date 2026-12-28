@@ -83,8 +83,11 @@ Rekzora uses OS-standard directories without storing anything remotely:
 - **Linux (Ubuntu/Debian):**
   ```bash
   sudo apt-get update && sudo apt-get install -y \
-    libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf \
-    libasound2-dev libx11-dev libxcb1-dev libxrandr-dev libpipewire-0.3-dev libdbus-1-dev
+    build-essential pkg-config libclang-dev \
+    libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf \
+    xdg-utils libfuse2 squashfs-tools libxdo-dev libssl-dev \
+    libasound2-dev libx11-dev libxcb1-dev libxrandr-dev \
+    libwayland-dev libgbm-dev libegl-dev libpipewire-0.3-dev libspa-0.2-dev libdbus-1-dev
   ```
 - **macOS:** Xcode Command Line Tools (`xcode-select --install`)
 
