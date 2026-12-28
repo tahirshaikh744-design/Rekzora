@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-src 'none'; form-action 'none'" />
+        content="default-src 'self' ipc: http://ipc.localhost; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-src 'none'; form-action 'none'" />
   <link rel="stylesheet" href="region.css" />
 </head>
 <body>
@@ -15,6 +15,7 @@
     <button id="a-redo">Redo</button>
     <button id="a-confirm">Record this area</button>
   </div>
+  <script src="../tauri-bridge.js"></script>
   <script src="region.js"></script>
 </body>
 </html>

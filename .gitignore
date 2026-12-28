@@ -1,21 +1,17 @@
-# Dependencies
-node_modules/
+# Rust / Tauri build artifacts
+src-tauri/target/
+*.pdb
 
-# Build outputs
+# Local release outputs & installers
 dist/
 debug/
 
-# Local runtime logs / test artifacts
+# Local runtime logs
 logs/
-smoke-test.log
-smoke-test.err
 *.log
 *.err
 
-# Vendored toolchain (local convenience only - install Node.js like everyone else)
-tools/
-
-# Environment / secrets (code-signing keys must never be committed)
+# Environment / secrets (signing certificates & keys must never be committed)
 .env
 .env.*
 .csc/

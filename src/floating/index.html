@@ -3,16 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-src 'none'; form-action 'none'" />
+        content="default-src 'self' ipc: http://ipc.localhost; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-src 'none'; form-action 'none'" />
   <link rel="stylesheet" href="floating.css" />
 </head>
 <body>
-  <div id="bar">
-    <div class="dot-wrap"><span class="dot" id="dot"></span></div>
-    <div class="time" id="time">00:00</div>
+  <div id="bar" data-tauri-drag-region>
+    <div class="dot-wrap" data-tauri-drag-region><span class="dot" id="dot"></span></div>
+    <div class="time" id="time" data-tauri-drag-region>00:00</div>
     <button id="btn-pause" class="fb" title="Pause / resume (F10)">⏸</button>
     <button id="btn-stop" class="fb stop" title="Stop (F9)">⏹</button>
   </div>
+  <script src="../tauri-bridge.js"></script>
   <script src="floating.js"></script>
 </body>
 </html>

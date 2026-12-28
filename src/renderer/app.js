@@ -30,8 +30,11 @@
     } catch { return ''; }
   }
   function videoUrl(id) {
-    /* recordings stream from the main process over an id-addressed custom
+    /* recordings stream from the Rust backend over an id-addressed custom
        protocol; the renderer never holds filesystem paths */
+    if (rekzora.recordings && typeof rekzora.recordings.videoUrl === 'function') {
+      return rekzora.recordings.videoUrl(id);
+    }
     return 'rekzora-video://' + encodeURIComponent(String(id)) + '/video';
   }
   function clampRect(r, w, h) {
@@ -476,7 +479,7 @@
       rekzora.log('pre-arm complete in', (Date.now() - t0) + 'ms → commit');
       await window.RekzoraRecorder.commit();
       // float bar over the selected display
-      rekzora.float.show(source.bounds || null);
+      await rekzora.float.show(source.type === 'screen' ? (source.bounds || null) : null);
     } catch (e) {
       $('#countdown').hidden = true;
       hideRecPanel();
@@ -523,7 +526,10 @@
     if (st === 'idle') hideRecPanel();
     if (st === 'paused') setPauseIcon(true);
     if (st === 'recording') setPauseIcon(false);
-    if (st === 'stopping' || st === 'saving') $('#pulse-ring').style.display = 'none';
+    if (st === 'stopping' || st === 'saving') {
+      $('#pulse-ring').style.display = 'none';
+      $('#rec-source').textContent = 'Saving recording…';
+    }
   });
 
   window.addEventListener('rekzora:recorder-saved', ({ detail }) => {
@@ -543,11 +549,14 @@
       duration: 9000,
       actions: [
         { label: 'Show', onClick: () => detail.id && rekzora.recordings.reveal(detail.id) },
-        { label: 'Share', onClick: () => detail.id && openShare({ id: detail.id }) },
+        { label: 'Share', onClick: () => detail.id && openShareById(detail) },
         { label: 'Play', onClick: () => detail.id && openSaved(detail) }
       ]
     });
     switchPage('library');
+    if (rekzora.win && typeof rekzora.win.show === 'function') {
+      rekzora.win.show();
+    }
   });
 
   async function openSaved(detail) {
@@ -996,13 +1005,17 @@
         b.innerHTML = `<span class="share-ico"></span><span></span>`;
         b.querySelector('.share-ico').textContent = app.ico || SHARE_GUIDE_ICO[app.id] || '📤';
         b.querySelector('span:last-child').textContent = app.name;
-        b.onclick = () => {
+        b.onclick = async () => {
           /* launch by appId — the main process owns executables and args */
-          rekzora.share.launch({ appId: app.id, recordingId: item.id });
-          toast(`Opening ${app.name}…`, {
-            sub: `Quick Share-style apps can't receive files from the command line — drag the tile into the ${app.name} window to attach "${item.title}".`,
-            duration: 7000
-          });
+          try {
+            await rekzora.share.launch({ appId: app.id, recordingId: item.id });
+            toast(`Opening ${app.name}…`, {
+              sub: `Quick Share-style apps can't receive files from the command line — drag the tile into the ${app.name} window to attach "${item.title || item.fileName}".`,
+              duration: 7000
+            });
+          } catch (e) {
+            toast(`Could not open ${app.name}: ${e && e.message ? e.message : e}`, { level: 'error' });
+          }
           modal.hidden = true;
         };
         grid.appendChild(b);
@@ -1091,8 +1104,13 @@
       `${fmtBytes(item.size)} · ${item.durationMs ? fmtDur(item.durationMs) : '—'} · ${fmtDate(item.created)} · ` +
       `${item.type === 'window' ? 'Window recording' : item.type === 'region' ? 'Region recording' : 'Fullscreen recording'}` +
       (item.fps ? ` · ${item.fps} fps` : '') + (item.quality ? ` · ${item.quality}` : '');
-    $('#player-video').src = videoUrl(item.id);
-    $('#player-video').play().catch(() => {});
+    const v = $('#player-video');
+    v.onerror = () => {
+      if (!v.getAttribute('src')) return;
+      toast('Could not play this video file — it may be from an older damaged capture.', { level: 'error', duration: 6000 });
+    };
+    v.src = videoUrl(item.id);
+    v.play().catch(() => {});
     // Native OS drag-out from the player stage
     const stage = $('.player-stage');
     stage.draggable = true;
@@ -1105,6 +1123,9 @@
     const v = $('#player-video');
     v.pause(); v.removeAttribute('src'); v.load();
     switchPage('library');
+    if (rekzora.win && typeof rekzora.win.show === 'function') {
+      rekzora.win.show();
+    }
   };
   $('#player-reveal').onclick = () => currentRecording && rekzora.recordings.reveal(currentRecording.id);
   $('#player-share').onclick = () => currentRecording && openShare(currentRecording);
@@ -1122,6 +1143,9 @@
       v.pause(); v.removeAttribute('src'); v.load();
       currentRecording = null;
       switchPage('library');
+    if (rekzora.win && typeof rekzora.win.show === 'function') {
+      rekzora.win.show();
+    }
       toast('Recording deleted.');
     }
   };

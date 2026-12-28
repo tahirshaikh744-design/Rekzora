@@ -43,6 +43,6 @@ Write-Host "[git] all files staged (see .gitignore)."
 
 Write-Host ""
 Write-Host "Done. Review and commit:" -ForegroundColor Green
-Write-Host "  git commit -m 'Rekzora: first release by NEURON TS LABS'"
+Write-Host "  git commit -m 'Rekzora v2.0.0: Electron to Tauri v2 migration (NEURON TS LABS)'"
 Write-Host "  git push -u origin main"
-Write-Host "  git tag v1.0.0 ; git push origin v1.0.0   # triggers the release workflow"
+Write-Host "  git tag v2.0.0 ; git push origin v2.0.0   # triggers the release workflow"

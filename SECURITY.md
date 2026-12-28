@@ -1,34 +1,33 @@
 # Security Policy
 
-## Scope
+## Supported Versions
 
-Rekzora is a local, offline-first desktop application. There is:
-- **no server** — the app makes no network connections of its own,
-- **no account system**, no analytics, no telemetry,
-- **no data** — recordings and settings never leave your machine.
+| Version | Supported | Architecture |
+|---|---|---|
+| `2.0.x` | Yes | Tauri v2 + Rust (`x86_64` Windows/Linux, `arm64`/`x64` macOS) |
+| `1.0.x` | Security fixes backported no longer; upgrade to `2.0.x` | Legacy Electron 38 runtime (EOL) |
 
-The attack surface is therefore limited to the local app itself
-(capture pipeline, file storage, IPC bridge, installer).
+---
 
-## Supported versions
+## Security Model in Rekzora v2.0
 
-| Version | Supported |
-| ------- | --------- |
-| 1.0.x   | ✅ yes    |
+Rekzora is an offline-first desktop screen recorder with strict IPC privilege separation:
 
-## Reporting a vulnerability
+- **Tauri v2 Capabilities + Runtime `WindowRole` Guard (`guard.rs`):** Every window (`main`, `floating`, `region`) has dedicated least-privilege capability scopes (`src-tauri/capabilities/{main,floating,region}.json`) reinforced by server-side `guard::authorize` checks.
+- **Opaque IDs Everywhere:** Frontend JavaScript never supplies raw filesystem paths or arbitrary executable commands. Recordings are referenced by opaque `r_[a-z0-9]{12}` IDs (`library.rs`), crash manifests by opaque hex IDs (`manifest.rs`), and share targets by registry IDs (`share.rs`).
+- **Atomic Config & Library Persistence (`json_store.rs`):** Settings and library databases write atomically via `.tmp` files and maintain `.bak` backups with strict schema validation (`settings_schema.rs`).
+- **Bounded Streaming Protocol:** `rekzora-video` streams local files owned by the library using validated `200`/`206` HTTP Byte Ranges with zero directory traversal or arbitrary file access.
+- **Zero Telemetry / Zero Network Calls:** Rekzora opens zero outbound network connections of its own.
 
-Please **do not open a public GitHub issue** for security problems.
+---
 
-1. Email: **tahirshaikh744@gmail.com**
-2. Subject line: `[SECURITY] Rekzora — <short summary>`
-3. Include: affected version (see Rekzora → Settings → version), steps to reproduce, and any proof-of-concept.
+## Reporting a Vulnerability
 
-You will get an acknowledgement within **15 business days**, and we aim to release a
-fix in the next patch version. You are welcome to request credit in the advisory.
+Please do **not** open a public GitHub issue for security bugs.
 
-## Bounties
+Email **Mohd Tahir Shaikh** (`tahirshaikh744@gmail.com`) with:
+- A clear description of the issue and potential impact
+- Steps to reproduce or a minimal proof of concept
+- Affected OS, Tauri/WebView version, and Rekzora version
 
-There is no paid bug bounty — Rekzora is a free, open-source hobby project.
-Security researchers who responsibly disclose issues will be credited in the
-release notes with thanks.
+We aim to acknowledge reports within 5 business days and provide a status update or fix timeline within 15 business days.

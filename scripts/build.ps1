@@ -1,91 +1,145 @@
 <#
 .SYNOPSIS
-  Rekzora production build script — produces BOTH installers in .\dist\
-    - Rekzora-Setup-<version>.exe      (NSIS assisted installer, EULA page)
-    - Rekzora-Portable-<version>.exe   (single-file portable)
+  Rekzora Tauri v2 release build script (Windows - Setup + Portable).
+  Generates clean release deliverables in dist\:
+    - dist\Rekzora-Setup-<version>.exe     (NSIS per-user installer)
+    - dist\Rekzora-Portable-<version>.exe  (standalone single-file executable)
+    - dist\SHA256SUMS.txt                  (SHA-256 checksums for all artifacts)
 
-.DESCRIPTION
-  Brand: NEURON TS LABS. Author: Mohd Tahir Shaikh.
-  Uses the portable Node bundled in tools\node - no global Node needed.
+.PARAMETER Target
+  Which artifact(s) to build: "all" (default), "setup", or "portable".
 
-  Usage (from the project folder):
-      powershell -ExecutionPolicy Bypass -File scripts\build.ps1
+.PARAMETER SkipTests
+  Skip `cargo test` before building.
 
-  Optional:
-      -Publish        publish to GitHub Releases (needs GH_TOKEN env var)
-      -Version X.Y.Z  override version for this build
+.PARAMETER Clean
+  Run `cargo clean` and wipe `dist\` before building (fresh clean build).
 
-.EXAMPLE
-  powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Publish
+.PARAMETER CleanTarget
+  Run `cargo clean` on `src-tauri\target` AFTER copying release artifacts to `dist\`,
+  leaving the repository clean for GitHub release / source archiving.
+
+.PARAMETER StopRunning
+  Stop any running `rekzora.exe` instance before linking so Windows does not lock the binary.
 #>
 param(
-  [switch]$Publish,
-  [string]$Version = ""
+  [ValidateSet("all", "setup", "portable")]
+  [string]$Target = "all",
+  [switch]$SkipTests,
+  [switch]$Clean,
+  [switch]$CleanTarget,
+  [switch]$StopRunning
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
-    Write-Host ""
-    Write-Host "================ Rekzora build (NEURON TS LABS) ================" -ForegroundColor Cyan
-    Write-Host "  Per-user install: the Setup asks NO admin -> no UAC prompt," -ForegroundColor DarkGray
-    Write-Host "  so unsigned builds show no 'Unknown publisher' box at all." -ForegroundColor DarkGray
-    Write-Host "  To show 'NEURON TS LABS' as verified publisher: set CSC_LINK" -ForegroundColor DarkGray
-    Write-Host "  and CSC_KEY_PASSWORD env vars (see RELEASE.md #4), rebuild." -ForegroundColor DarkGray
-    Write-Host ""
-    Write-Host "  With an Authenticode cert for NEURON TS LABS add to the"
-    Write-Host "  'win' section of package.json:"
-    Write-Host '    "certificateSubjectName": "NEURON TS LABS"'
-    Write-Host ""
+    Write-Host "================ Rekzora Tauri v2 Build (NEURON TS LABS) ================" -ForegroundColor Cyan
 
-    # --- 1. Put bundled Node on PATH --------------------------------------
-    $nodeBin = Join-Path $root "tools\node"
-    if (-not (Test-Path (Join-Path $nodeBin "node.exe"))) {
-        throw "tools\node\node.exe not found (portable Node bundle missing)."
+    $verMatch = Select-String -Path "src-tauri\Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"'
+    if (-not $verMatch) { throw "Could not determine version from src-tauri\Cargo.toml" }
+    $ver = $verMatch.Matches[0].Groups[1].Value
+    Write-Host "Target version: v$ver | Build target: $Target"
+
+    $running = Get-Process -Name "rekzora" -ErrorAction SilentlyContinue
+    if ($running) {
+        if ($StopRunning) {
+            Write-Host "Stopping running rekzora.exe process..." -ForegroundColor Yellow
+            $running | Stop-Process -Force
+            Start-Sleep -Milliseconds 500
+        } else {
+            throw "rekzora.exe is currently running (PID: $($running.Id -join ', ')). Close it or re-run with -StopRunning."
+        }
     }
-    $env:PATH = "$nodeBin;$env:PATH"
 
-    # --- 2. Install JS dependencies if missing ----------------------------
-    $haveElectron = Test-Path "$root\node_modules\electron\dist\electron.exe"
-    $haveBuilder  = Test-Path "$root\node_modules\electron-builder"
-    if (-not ($haveElectron -and $haveBuilder)) {
-        Write-Host "[1/4] Installing JS dependencies (first run only)..."
-        & "$nodeBin\npm.cmd" install --no-audit --no-fund 2>&1 | ForEach-Object { "$_" } | Select-Object -Last 3
-        if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
+    if ($Clean) {
+        Write-Host "[Clean] Removing dist\ and running cargo clean..."
+        if (Test-Path "$root\dist") { Remove-Item -Recurse -Force "$root\dist" }
+        cargo clean --manifest-path src-tauri\Cargo.toml
+        if ($LASTEXITCODE -ne 0) { throw "cargo clean failed" }
+    }
+
+    if (-not $SkipTests) {
+        Write-Host "[1/4] Running Rust unit & security tests..."
+        cargo test --manifest-path src-tauri\Cargo.toml
+        if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
     } else {
-        Write-Host "[1/4] Dependencies present - skipping npm install"
+        Write-Host "[1/4] Skipping unit tests (-SkipTests)" -ForegroundColor Yellow
     }
 
-    # --- 3. Generate the RTF EULA shown on the installer license page -----
-    Write-Host "[2/4] Generating Privacy Policy / EULA page (build\license.rtf)..."
-    & "$nodeBin\node.exe" (Join-Path $PSScriptRoot "make-license-rtf.cjs")
-    if ($LASTEXITCODE -ne 0) { throw "license.rtf generation failed" }
+    New-Item -ItemType Directory -Force -Path "$root\dist" | Out-Null
+    $needSetup = ($Target -eq "all" -or $Target -eq "setup")
+    $needPortable = ($Target -eq "all" -or $Target -eq "portable")
 
-    # --- 4. Build: NSIS setup + portable (BOTH) ---------------------------
-    Write-Host "[3/4] Building Windows targets (NSIS setup + portable)..."
-    $ebArgs = @("--win", "nsis", "portable")
-    if ($Publish) {
-        if (-not $env:GH_TOKEN) { throw "-Publish requires the GH_TOKEN environment variable" }
-        $ebArgs += "--publish", "always"
+    if ($needSetup) {
+        $hasTauriCli = $false
+        $oldErr = $ErrorActionPreference
+        $ErrorActionPreference = "SilentlyContinue"
+        $null = cargo tauri --version 2>$null
+        if ($LASTEXITCODE -eq 0) { $hasTauriCli = $true }
+        $ErrorActionPreference = $oldErr
+
+        if (-not $hasTauriCli) {
+            Write-Host "[2/4] tauri-cli not found - installing tauri-cli v2..." -ForegroundColor Yellow
+            cargo install tauri-cli --version "^2.0" --locked
+            if ($LASTEXITCODE -ne 0) { throw "Failed to install tauri-cli v2" }
+        }
+
+        Write-Host "[2/4] Building Windows release binary & NSIS Setup installer..."
+        Push-Location "$root\src-tauri"
+        try {
+            cargo tauri build --bundles nsis
+            if ($LASTEXITCODE -ne 0) { throw "cargo tauri build --bundles nsis failed" }
+        } finally {
+            Pop-Location
+        }
+    } elseif ($needPortable) {
+        Write-Host "[2/4] Building standalone release binary..."
+        cargo build --release --manifest-path src-tauri\Cargo.toml
+        if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
     }
-    & "$root\node_modules\.bin\electron-builder.cmd" @ebArgs
-    if ($LASTEXITCODE -ne 0) { throw "electron-builder failed" }
 
-    # --- 5. Report outputs ------------------------------------------------
-    Write-Host "[4/4] Done. Installer outputs in .\dist\ :" -ForegroundColor Green
-    $exes = Get-ChildItem "$root\dist" -Filter *.exe -ErrorAction SilentlyContinue
-    foreach ($e in $exes) {
-        $mb = [math]::Round($e.Length / 1MB, 1)
-        Write-Host "      $($e.Name)  ($mb MB)"
+    Write-Host "[3/4] Collecting artifacts into dist\..."
+    $produced = @()
+
+    if ($needPortable) {
+        $exeSrc = Join-Path $root "src-tauri\target\release\rekzora.exe"
+        if (-not (Test-Path $exeSrc)) { throw "Expected portable binary missing at $exeSrc" }
+        $portableDst = Join-Path $root "dist\Rekzora-Portable-$ver.exe"
+        Copy-Item $exeSrc $portableDst -Force
+        $produced += (Get-Item $portableDst)
     }
 
-    Write-Host ""
-    Write-Host "Next steps for a GitHub release:" -ForegroundColor Cyan
-    Write-Host "  1) Set your repo URL in package.json (repository / homepage / bugs)"
-    Write-Host "  2) powershell -File scripts\prepare-release.ps1 -RepoUrl https://github.com/tahirshaikh744-design/rekzora.git"
-    Write-Host "  3) git commit + push, then tag v1.0.0 to publish via GitHub Actions"
-    Write-Host "  4) or: gh release create v<version> .\dist\Rekzora-Setup-1.0.0.exe .\dist\Rekzora-Portable-1.0.0.exe -t Rekzora -F RELEASE-NOTES.md"
+    if ($needSetup) {
+        $nsisDir = Join-Path $root "src-tauri\target\release\bundle\nsis"
+        $setupSrc = Get-ChildItem -Path $nsisDir -Filter "*setup*.exe" -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+        if (-not $setupSrc) { throw "Expected NSIS setup installer missing in $nsisDir" }
+        $setupDst = Join-Path $root "dist\Rekzora-Setup-$ver.exe"
+        Copy-Item $setupSrc.FullName $setupDst -Force
+        $produced += (Get-Item $setupDst)
+    }
+
+    Write-Host "[4/4] Generating dist\SHA256SUMS.txt..."
+    $sumLines = @()
+    foreach ($item in ($produced | Sort-Object Name)) {
+        $hash = (Get-FileHash -Path $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $sumLines += "$hash  $($item.Name)"
+        $mb = [math]::Round($item.Length / 1MB, 2)
+        Write-Host ("  OK  {0} ({1} MB)  {2}" -f $item.Name, $mb, $hash) -ForegroundColor Green
+    }
+    $sumPath = Join-Path $root "dist\SHA256SUMS.txt"
+    [System.IO.File]::WriteAllText($sumPath, ($sumLines -join "`r`n") + "`r`n", [System.Text.Encoding]::ASCII)
+
+    if ($CleanTarget) {
+        Write-Host "[CleanTarget] Cleaning intermediate Rust build cache (src-tauri\target)..."
+        cargo clean --manifest-path src-tauri\Cargo.toml
+        if ($LASTEXITCODE -ne 0) { throw "cargo clean failed" }
+    }
+
+    Write-Host "Build complete. Release files ready in dist\." -ForegroundColor Green
 } finally {
     Pop-Location
 }

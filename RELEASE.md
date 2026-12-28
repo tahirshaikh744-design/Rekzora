@@ -1,90 +1,72 @@
-# Rekzora — GitHub Release Guide
+# Releasing Rekzora (v2.0.0 — Tauri v2)
 
-**Brand:** NEURON TS LABS · **Author:** Mohd Tahir Shaikh · <tahirshaikh744@gmail.com>
+This repository builds and releases automatically via GitHub Actions (`.github/workflows/release.yml`) using Rust + Tauri v2 across Windows, Linux, and macOS.
 
-## 0. One-time setup
-1. Create the GitHub repository (e.g. `github.com/tahirshaikh744-design/rekzora`).
-2. In `package.json`, update `homepage`, `repository.url`, and `bugs.url`
-   if your repo path differs (currently `tahirshaikh744-design/rekzora`).
+---
 
-## 1. Prepare the local git repo
+## Single Source of Truth for Version Numbers
+
+Update **both** manifests so CI's tag check and bundled metadata match:
+1. `src-tauri/Cargo.toml` → `version = "x.y.z"`
+2. `src-tauri/tauri.conf.json` → `"version": "x.y.z"`
+3. Optional fallback label in `src/renderer/index.html` (`#set-version`)
+
+> `.github/workflows/release.yml` enforces that any `v*` tag matches the `version` field in `src-tauri/Cargo.toml` before packaging begins.
+
+---
+
+## Local Pre-Release Verification (Windows)
+
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\prepare-release.ps1 -RepoUrl https://github.com/tahirshaikh744-design/rekzora.git
-```
-This initializes git, sets your identity (name/email), adds the remote,
-creates `.gitignore`-based commit, and is safe to re-run.
+# 1. Run all 16 Rust unit & security tests
+cargo test --manifest-path src-tauri\Cargo.toml
 
-Then push:
-```powershell
-git push -u origin main
-```
-
-## 2. Build the installers locally (both types)
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build.ps1
-```
-Outputs (in `dist\`):
-- `Rekzora-Setup-<version>.exe` — assisted installer with the enterprise
-  privacy-policy page (**I Agree / I Disagree** radio gates, brand header)
-- `Rekzora-Portable-<version>.exe` — single-file portable; its first launch
-  shows the same policy in-app with **I Agree / I Disagree**
-
-Both EXEs carry publisher metadata **NEURON TS LABS**
-(File version info: CompanyName, Product, Copyright © 2026 NEURON TS LABS —
-Mohd Tahir Shaikh).
-
-## 3. Publish to GitHub Releases
-### Option A — fully automatic (recommended)
-Push a version tag; the provided workflow builds and publishes:
-```powershell
-git tag v1.0.0
-git push origin v1.0.0
+# 2. Build Setup + Portable EXEs and SHA256SUMS.txt into dist\
+#    (Add -CleanTarget to clean src-tauri\target after producing dist\ outputs)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
-### Option B — from your local build (needs GitHub CLI)
+Outputs:
+- Setup installer (NSIS per-user): `dist\Rekzora-Setup-<version>.exe`
+- Portable standalone binary: `dist\Rekzora-Portable-<version>.exe`
+- Checksums: `dist\SHA256SUMS.txt`
+
+If regenerating installer RTF or app icons:
+- Icons: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make-icons.ps1` (regenerates `assets\icon*.png` and `assets\icon.ico`)
+- License/EULA: `build\license.txt` (plain text) and `build\license.rtf` (shown in Windows NSIS installer via `src-tauri\tauri.conf.json`)
+
+---
+
+## Publishing a GitHub Release
+
+### First-Time Git Setup (if not already initialized)
+
 ```powershell
-gh release create v1.0.0 .\dist\Rekzora-Setup-*.exe .\dist\Rekzora-Portable-*.exe `
-  --title "Rekzora 1.0.0 — by NEURON TS LABS" `
-  --notes-file RELEASE-NOTES.md
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\prepare-release.ps1 `
+  -RepoUrl https://github.com/tahirshaikh744-design/rekzora.git
 ```
 
-### Option C — from the build script
+### Tag & Trigger Multi-Platform Release CI
+
 ```powershell
-$env:GH_TOKEN = "<your GitHub personal-access-token with repo scope>"
-powershell -File scripts\build.ps1 -Publish   # uploads a draft release
+git add -A
+git commit -m "Release v2.0.0: Electron to Tauri v2 migration"
+git push origin main
+
+git tag v2.0.0
+git push origin v2.0.0
 ```
 
-## 4. "Unknown publisher" in UAC (code signing)
-**Why it happens:** UAC reads the *digital signature* of the EXE, not its
-version-info text. Unsigned files always show "Unknown publisher" on any
-admin prompt — no metadata can change that.
+GitHub Actions (`.github/workflows/release.yml`) then runs `cargo test` and `tauri-apps/tauri-action@v0` across all 4 targets:
+- `windows-latest` (`x86_64-pc-windows-msvc`)
+- `ubuntu-22.04` (`x86_64-unknown-linux-gnu`)
+- `macos-latest` (`aarch64-apple-darwin`)
+- `macos-latest` (`x86_64-apple-darwin`)
 
-### What Rekzora already does (no certificate needed)
-- `perMachine: false` → the installer asks **no admin rights at all**, so
-  there is **no UAC prompt** when running the Setup (installs per-user to
-  `%LOCALAPPDATA%\Programs\Rekzora`, VS Code-style).
-- `portable.requestExecutionLevel: "user"` + `requestedExecutionLevel: "asInvoker"`
-  → the portable EXE never triggers UAC either.
+And attaches the generated installers/bundles to the GitHub Release for tag `v2.0.0`.
 
-### To get the real "NEURON TS LABS" verified publisher
-1. Buy an Authenticode **OV or EV** code-signing certificate issued to
-   exactly **NEURON TS LABS** (SSL.com, Certum, Sectigo, DigiCert…).
-2. Sign **without editing package.json** — electron-builder signs
-   everything automatically when these env vars are set:
-   ```powershell
-   $env:CSC_LINK = "C:\path\to\NEURON_TS_LABS.pfx"   # or a URL / Azure URI
-   $env:CSC_KEY_PASSWORD = "<pfx password>"
-   powershell -File scripts\build.ps1
-   ```
-   (Options for the traditional way: add `"certificateSubjectName":
-   "NEURON TS LABS"` or `"certificateFile"` to the `"win"` section.)
-3. Rebuild — UAC, file Properties and Windows' app list all show
-   **NEURON TS LABS** as the *verified* publisher.
+---
 
-EV certificates give instant SmartScreen reputation; OV builds
-reputation gradually from download counts.
+## Windows Code Signing (Optional)
 
-**SmartScreen note (unsigned/first runs):** on other people's PCs the
-blue "Windows protected your PC" banner may appear on first launch of
-an unsigned download — that's SmartScreen, not UAC. "More info → Run
-anyway" proceeds normally. Signing removes both banners.
+By default, Windows builds are unsigned (`per-user` / `currentUser` NSIS mode, no UAC elevation required). To sign releases on GitHub Actions, add repository secrets (`TAURI_SIGNING_PRIVATE_KEY` / Windows EV or OV certificate secrets per Tauri v2 docs) or sign the released artifacts locally with `signtool.exe`.

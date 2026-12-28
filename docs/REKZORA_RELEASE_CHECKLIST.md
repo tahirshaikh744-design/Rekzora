@@ -1,75 +1,35 @@
-# Rekzora — Release Checklist (v1.1.0)
+# Rekzora — GitHub Release Checklist (v2.0.0 Tauri v2)
 
-**Product:** Rekzora — Screen Recorder for Windows (NEURON TS LABS)
-**Target version:** `1.1.0` · strategy: local commits on `main`, release via
-CI after separate publish authorization
-**Rule:** a checkbox is checked **only** with evidence (hash, log line, or
-explicit command output) — no claims without reproduction.
+**Product:** Rekzora — Open-Source Screen Recorder (NEURON TS LABS)  
+**Target Version:** `2.0.0` (`com.neurontslabs.rekzora`)  
+**Migration Scope:** Full Electron → Tauri v2 + Rust rewrite with Windows, macOS, and Linux CI targets
 
 ---
 
-## A. Code & feature gates
+## A. Migration & Repository Cleanup Gates
 
-| Gate | Status | Evidence |
+| Gate | Status | Evidence / Notes |
 |---|---|---|
-| Phase A: all 18 audit findings re-validated before any fix | ✅ | `docs/REKZORA_TECHNICAL_AUDIT.md` (issue matrix with line refs vs. baseline `444a6d3`) |
-| Phase B: P0 trust boundary (renderer no longer owns paths/exe picks) | ✅ | commit `1f1ecb9` — main-owned crypto session ids, share registry `{appId, recordingId}`, opaque library ids, IPC guard + role-scoped preload, `sandbox:true` |
-| Phase C: recording reliability (bounded chunk queue, quit handshake, crash-recovery UI, capture cleanup) | ✅ | commit `7e537fb`; smoke runs after it PASS |
-| Phase D: Electron 45.2.3 (EOL 38 retired), permission handlers, hardened CSP, playback probe | ✅ | commit `160b5bf`; binary `ProductVersion 45.2.3`; smoke with `playback: {ok:true,w:1920,h:1080}` |
-| Phase E: typed settings schema + atomic store + save-dir provisioning + thumb bounds | ✅ | commit `e31590a`; 20 new tests (json-store 11, settings-schema 9); live settings migration preserved values |
-| Phase F: README truthfulness (bitrate/Auto-cap/crash-safe claims) + Recovered/Partial badges + version bump | ✅ | commit `a60b196` |
-| Zero-frame capture honesty fix (found during validation) | ✅ | commit `98bffed` + regression test |
-| Phase G: CI quality gates (tag↔version, `npm ci`, tests+smoke before build, checksums, SHA-pinned actions) | ✅ | commit `ac43300`; SHA pins verified for `checkout@v7.0.1` / `setup-node@v7.1.0` |
-| Unit tests green | ✅ | `node --test` → **70/70 pass** (final run before `ac43300`) |
-| Headless smoke green | ✅ | `scripts\smoke-run.bat` → `smoke exit code: 0` with full record→save→verify→playback flow in `logs/rekzora.log` |
-| Docs: test report | ✅ | `docs/REKZORA_TEST_REPORT.md` (NOT EXECUTED items marked) |
-| Docs: audit + fix ledger | ✅ | `docs/REKZORA_TECHNICAL_AUDIT.md` §5 |
-| Docs: README/privacy/EULA consistency | ✅ | Phase F sweep + this checklist; `build/license.txt` unchanged (v1.0 statements remain accurate) |
+| Legacy Electron & Node files removed | ✅ | Deleted `main.js`, `preload.js`, `lib/`, `tests/`, `package.json`, `package-lock.json`, `Start-Rekzora.bat`, `build.cmd`, `build/installer.nsh`, and obsolete `.bat`/`.js`/`.cjs` Node scripts |
+| Version parity (`Cargo.toml` ↔ `tauri.conf.json` ↔ UI fallback) | ✅ | `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, and `src/renderer/index.html` all read `2.0.0` |
+| Format label updated in UI About card | ✅ | `src/renderer/index.html` shows `WebM (VP8 / Opus)` |
+| Third-party codec license notice included | ✅ | `THIRD-PARTY-NOTICES.txt` includes BSD-3-Clause RFC 6386 notice for `vp8-encoder` / `vp8-decoder` |
+| Migration documentation complete across repo | ✅ | `MIGRATION.md`, `README.md`, `RELEASE-NOTES.md`, `RELEASE.md`, `CONTRIBUTING.md`, `SECURITY.md`, and `docs/*` updated accurately |
+| `.gitignore` & `.gitattributes` clean for Tauri/Rust | ✅ | `src-tauri/target/`, `dist/`, `logs/`, secrets ignored; CRLF enforced for `.ps1`/`.nsh` |
 
-## B. Build gates (require a build run)
-
-| Gate | Status | Evidence needed |
-|---|---|---|
-| `npm ci` succeeds on a clean checkout | ⬜ NOT EXECUTED (local working tree already installed) | CI run log or clean clone run |
-| `npm run dist` produces Setup + Portable artifacts | ⬜ NOT EXECUTED in this pass | `dist\Rekzora-Setup-1.1.0.exe`, `dist\Rekzora-Portable-1.1.0.exe` |
-| Installer EULA page renders from `build/license.rtf` | ⬜ NOT EXECUTED | installed run screenshot |
-| SHA256SUMS.txt generated with 2 entries | ⬜ NOT EXECUTED | CI checksums step output |
-| Artifacts open/run: install → record → save → play on **clean Windows VM** | ⬜ NOT EXECUTED | VM session |
-| Upgrade-over-1.0 keeps recordings + settings | ⬜ NOT EXECUTED | VM with old build + new build |
-| SmartScreen behavior documented for unsigned exe | ✅ (docs) | README "Code signing" §Step 7 |
-
-## C. Publish gates (require owner authorization)
+## B. Build & Verification Gates
 
 | Gate | Status | Notes |
 |---|---|---|
-| Add git remote / repo access | ⬜ NOT EXECUTED | no remote configured in this working tree |
-| Push `main` with Phases B–H commits | ⬜ awaiting explicit authorization | local `main`: `444a6d3 → 1f1ecb9 → 7e537fb → 160b5bf → e31590a → a60b196 → 98bffed → ac43300` |
-| Verify CI green on the push (gates: version-equiv, tests, smoke) | ⬜ | requires pushed branch |
-| Tag `v1.1.0` only after CI green | ⬜ | tag must equal package.json |
-| Release artifacts + checksums attached; verify SHA-256 by re-download & hash | ⬜ | `SHA256SUMS.txt` |
-| Update New/Cloudflare-broken screenshots if UI changed | ⬜ optional | recovery banner not present in `docs/screenshots/*` |
-| Post-release: pin release notes to actual features shipped in 1.1.0 | ⬜ | `RELEASE-NOTES.md` |
+| Rust unit & security suite (`cargo test`) | ✅ Verified on Windows | **16/16 pass · 0 fail · 0 skipped** (`cargo test --manifest-path src-tauri\Cargo.toml`) |
+| Windows optimized release build (`cargo build --release`) | ✅ Verified on Windows | **0 compiler warnings** · `src-tauri/target/release/rekzora.exe` (**14.6 MB**) |
+| GitHub Actions 4-target CI workflow ready | ✅ Configured | `.github/workflows/release.yml` (`windows-latest`, `ubuntu-22.04`, `macos-latest` ARM64 + x64) with version guard + `cargo test` + `tauri-action@v0` |
+| Live Windows VM clean-install test of NSIS bundle | ⬜ Pending CI / Release artifact | Requires running `tauri build` or pushing tag `v2.0.0` |
+| Physical macOS & Linux runtime smoke test | ⬜ Not executed locally | Cross-platform crates & CI matrix configured; requires CI / target hardware testing |
 
-## D. Known-not-executed validation matrix
+## C. Publish Steps
 
-See **§9 NOT EXECUTED** in `docs/REKZORA_TEST_REPORT.md` (multi-monitor,
-external mics, webcam, clean-VM installer drill, interactive
-recovery-banner and quit-dialog click-throughs, CI end-to-end run,
-VirusTotal sweep). Each row names the closure path.
-
-## E. Rollback plan
-
-- The v1.1 work is additive and gated by phases: every phase is a separate
-  commit and each phase's test+smoke evidence exists. If a v1.1 regression
-  appears post-release, `git revert` the specific phase commit (state
-  `main` at the pre-incident hash) and re-cut the tag (patch version).
-- The store's `.bak` recovery guarantees a bad settings write cannot
-  strand users: previous good state is restored with a logged warning.
-
-## F. Release timeline proposal
-
-1. Owner: review commits `1f1ecb9…ac43300`; run the §B build gates on a VM.
-2. Authorize the push + tag; CI executes §C.
-3. Publish with `RELEASE-NOTES.md` updated per §C.
-
-— end of checklist —
+1. Initialize & stage git repo if publishing fresh (e.g., `scripts\prepare-release.ps1`).
+2. Push `main` and confirm CI builds cleanly across Windows, Linux, and macOS.
+3. Tag `v2.0.0` (`git tag v2.0.0 && git push origin v2.0.0`) to trigger GitHub Release publication via `.github/workflows/release.yml`.
+4. Verify attached release installers/binaries and release notes on GitHub Releases.

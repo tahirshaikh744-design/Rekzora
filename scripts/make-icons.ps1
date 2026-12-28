@@ -1,9 +1,9 @@
 # Generates app icons for Rekzora (NEURON TS LABS) using GDI+.
 # Emits:
-#   assets/icon.png      256x256 (electron-builder converts too)
+#   assets/icon.png      256x256 (Linux / Tauri bundle icon)
 #   assets/icon-32.png   32x32   (window + drag-thumbnail icons)
 #   assets/icon.ico      true multi-resolution ICO: 16,32,48,64,128,256
-#                        (>=256 layers keep electron-builder's icon check happy)
+#                        (used by Windows EXE resources and NSIS installer)
 Add-Type -AssemblyName System.Drawing
 
 $assetsDir = Join-Path (Join-Path $PSScriptRoot '..') 'assets'

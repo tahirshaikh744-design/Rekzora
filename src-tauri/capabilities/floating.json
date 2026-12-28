@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "floating-capability",
+  "description": "Least-privilege capability for the FLOATING control bar window.",
+  "windows": ["floating"],
+  "permissions": [
+    "core:window:default",
+    "core:window:allow-start-dragging",
+    "core:event:default",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

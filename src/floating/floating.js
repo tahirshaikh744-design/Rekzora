@@ -22,8 +22,12 @@
       timeEl.textContent = fmt(lastSecs);
     }
     const paused = state.state === 'paused';
+    const stopping = state.state === 'stopping' || state.state === 'saving';
     dotEl.classList.toggle('paused', paused);
     pauseEl.textContent = paused ? '▶' : '⏸';
+    pauseEl.disabled = stopping;
+    document.getElementById('btn-stop').disabled = stopping;
+    if (stopping) timeEl.textContent = 'Saving…';
   });
 
   document.getElementById('btn-pause').onclick = () => rekzora.float.action('pause-toggle');
